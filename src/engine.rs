@@ -1,4 +1,4 @@
-//! Internal `BLINCS-128` (`PID = 0x62`) hashing engine wrapping `blake3-servil-core`'s
+//! Internal `BLINCS` (`PID = 0x62`) hashing engine wrapping `blake3-servil-core`'s
 //! Z3-proved 64-bit counter-tweak single-block primitives behind one narrow boundary.
 
 use crate::params::{N, WOTS_STEPS};
@@ -29,7 +29,7 @@ pub(crate) fn tree_hasher(key: &[u8; 32], dispatch: Dispatch) -> TreeHasher {
     }
 }
 
-/// Prepared keyed hashing engine for all 13 structured `BLINCS-128` counter-tweak domains (`0x1..0xD`).
+/// Prepared keyed hashing engine for all 13 structured `BLINCS` counter-tweak domains (`0x1..0xD`).
 pub(crate) struct HashEngine {
     hasher: TreeHasher,
 }
@@ -56,7 +56,6 @@ impl HashEngine {
     }
 
     /// Compress one fixed single-block (`<= 64 B`) input across consecutive counters `start..start+out.len()`.
-    #[cfg(not(feature = "std"))]
     #[inline]
     pub(crate) fn compress_counter_range(&self, input: &[u8], start: u64, out: &mut [[u8; 32]]) {
         self.hasher.compress_counter_range(input, start, out);
@@ -65,7 +64,17 @@ impl HashEngine {
     /// Compress one fixed single-block (`<= 64 B`) input across consecutive counters, truncated to 16 bytes.
     #[inline]
     pub(crate) fn compress_counter_range_n(&self, input: &[u8], start: u64, out: &mut [[u8; N]]) {
-        self.hasher.compress_counter_range_trunc16(input, start, out);
+        const CHUNK: usize = 64;
+        let mut full = [[0u8; 32]; CHUNK];
+        let mut off = 0usize;
+        while off < out.len() {
+            let take = (out.len() - off).min(CHUNK);
+            self.hasher.compress_counter_range(input, start + off as u64, &mut full[..take]);
+            for i in 0..take {
+                out[off + i].copy_from_slice(&full[i][..N]);
+            }
+            off += take;
+        }
     }
 
     /// Compress `inputs.len()` 16-byte inputs with per-lane 64-bit counters into 16-byte digests.
@@ -119,13 +128,5 @@ impl HashEngine {
         assert_eq!(init.len(), out.len());
         assert!(steps <= u32::from(WOTS_STEPS));
         self.hasher.compress_chains_16_strided_trunc16(init, start_counter, lane_stride, steps, out);
-    }
-
-    /// Find the smallest offset `i < count` where compressing `input` at `start + i` yields
-    /// `(w0 & word0_mask) == 0 && (w1 & word1_mask) == 0`.
-    #[cfg(feature = "std")]
-    #[inline]
-    pub(crate) fn find_counter_range_at(&self, input: &[u8], start: u64, count: u32, word0_mask: u32, word1_mask: u32) -> Option<u32> {
-        self.hasher.find_counter_range_at(input, start, count, word0_mask, word1_mask)
     }
 }

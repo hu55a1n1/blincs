@@ -1,13 +1,13 @@
 use crate::engine::{Dispatch, HashEngine};
 use blake3_servil_core::{Hash, Mode, OutputReader, convenience, initialize};
 
-/// Normative suite identifier for `BLINCS-128` (`PID = 0x62`: `q = 10^9`, `U = 10^{15}` ->
+/// Normative suite identifier for `BLINCS` (`PID = 0x62`: `q = 10^9`, `U = 10^{15}` ->
 /// `128.65 b` exact-rational, `32 B` `vk = K_V`, `24 B` `pk_seed` in sig, `d = 3 (7, 7, 14)`,
 /// `H = 28`, zero-table `WOTS+C` `w = 4, L = 64, σ = 72`, `FORS 16 × 2^{11}, gf = 8`,
 /// `64 B` XOF PRF, 4-ary `WOTS_OTK` & `h_commit`, standard-BLAKE3 `t < 2^{58}` counter-tweak,
 /// wave-major `[20×7, 16×4]` streaming wire).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14";
-/// Normative protocol identifier (`PID = 0x62`, primary `BLINCS-128`).
+/// Normative protocol identifier (`PID = 0x62`, primary `BLINCS`).
 pub const PID: u8 = 0x62;
 /// Byte length of a `Signet` / [`crate::CompactSignet`] persisted master seed (`32` bytes).
 pub const SEED_LEN: usize = 32;
@@ -118,7 +118,7 @@ pub(crate) const WIRE_CKPTS_OFF: usize = WIRE_CTR_W_OFF + HT_LAYERS * 4;
 pub(crate) const WIRE_FORS_LEAVES_OFF: usize = WIRE_CKPTS_OFF + CKPT_SECTION_LEN;
 pub(crate) const WIRE_WOTS_OFF: usize = WIRE_FORS_LEAVES_OFF + FORS_LEAVES_LEN;
 pub(crate) const WIRE_MERKLE_OFF: usize = WIRE_WOTS_OFF + WOTS_SECTION_LEN;
-/// Byte length of a `BLINCS-128` (`PID = 0x62`) [`crate::Imprint`] (`6,728` bytes).
+/// Byte length of a `BLINCS` (`PID = 0x62`) [`crate::Imprint`] (`6,728` bytes).
 pub const IMPRINT_LEN: usize = WIRE_MERKLE_OFF + MERKLE_SECTION_LEN;
 
 // 13 disjoint 4-bit counter-tweak domains in bits [57:54] (bits [63:58] = 0 -> t < 2^58,
@@ -232,7 +232,7 @@ const _: () = {
     assert!(sum == TOTAL_SIBLINGS);
 };
 
-// Key-derivation contexts (`BLINCS-128`, `PID = 0x62`).
+// Key-derivation contexts (`BLINCS`, `PID = 0x62`).
 pub(crate) const CTX_SECRET_SEED: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 secret seed";
 pub(crate) const CTX_PUBLIC_SEED: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 public seed";
 #[cfg(feature = "std")]

@@ -1,12 +1,12 @@
-# BLINCS-128 (`PID = 0x62`) Design Rationale
+# BLINCS (`PID = 0x62`) Design Rationale
 
-This document explains the architectural choices behind **`BLINCS-128`** (`PID = 0x62`, crates `blincs` and `blincs-verify`, tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)). For the normative byte-level specification, see [`SPEC.md`](SPEC.md).
+This document explains the architectural choices behind **`BLINCS`** (`PID = 0x62`, crates `blincs` and `blincs-verify`, tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)). For the normative byte-level specification, see [`SPEC.md`](SPEC.md).
 
 ---
 
 ## 1. Security Target and Standard BLAKE3 Primitives
 
-BLINCS-128 (`0x62`) targets $\ge 128$-bit exact-rational EU-CMA/SUF-CMA security at **$q_s = 10^9$ signatures across $U = 10^{15}$ concurrent users** (`128.65` bits at $U = 10^{15}$, `135.51` bits at $U = 1$; superseding `0x60` which fell below `128` bits at $U = 10^{15}$) while keeping every tree, chain, PRF, and grinding call inside a **single 64-byte BLAKE3 compression** that is bit-exact with standard BLAKE3 keyed XOF at byte seek $64 \cdot t$:
+BLINCS (`0x62`) targets $\ge 128$-bit exact-rational EU-CMA/SUF-CMA security at **$q_s = 10^9$ signatures across $U = 10^{15}$ concurrent users** (`128.65` bits at $U = 10^{15}$, `135.51` bits at $U = 1$; superseding `0x60` which fell below `128` bits at $U = 10^{15}$) while keeping every tree, chain, PRF, and grinding call inside a **single 64-byte BLAKE3 compression** that is bit-exact with standard BLAKE3 keyed XOF at byte seek $64 \cdot t$:
 
 - **32-byte `vk = K_V` with `24 B` `pk_seed` carried in the signature:** keeping `SignetId` at `32` bytes (`vk = K_V = 0x1 K_V(P; root)`) while expanding `pk_seed` from `16` to `24` bytes drops $U = 10^{15}$ multi-user `pk_seed` birthday collision probability from $2^{-29.3}$ to $2^{-93.3}$, removes the start-of-verify `K_V` compression (`0` net extra verifier compressions), and preserves instant `SignetId::from_bytes`.
 - **Standard BLAKE3 keyed XOF counter-tweak (`t < 2^{58}`) + 64-byte XOF secret PRF:** encoding the 4-bit domain (`0x1..=0xD`), 8-bit `PID = 0x62`, and all tree/leaf/chain/grinding coordinates directly into the 64-bit BLAKE3 block counter `t` (with `bits [63:58] = 0`, so `64 * t < 2^{64}`) eliminates 16-byte in-block ADRS headers completely. Secret PRF domains `0x4 FORS_PRF` and `0x8 WOTS_PRF` consume the full **64-byte XOF block (`4 × 16 B` secrets/compression)**, halving PRF work across every platform.

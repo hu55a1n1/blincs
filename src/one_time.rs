@@ -1,6 +1,6 @@
 //! Zero-table `WOTS+C` (`w = 4, L = 64, σ = 72`, 4-ary `WOTS_OTK`), 3-layer hypertree `[7, 7, 14]`
 //! with `512 KiB` cached top layer (`h = 0..=14`), wave-major `[20×7, 16×4]` `6,728 B` wire
-//! packing, and zero-copy ping-pong lockstep verification for `BLINCS-128` (`PID = 0x62`).
+//! packing, and zero-copy ping-pong lockstep verification for `BLINCS` (`PID = 0x62`).
 
 use crate::coding::{decode_wots_digits, find_wots_counter, parse_subset};
 use crate::engine::{Dispatch, HashEngine};
@@ -503,7 +503,7 @@ fn pack_merkle_pair(dst: &mut [u8; 32], cur: &[u8; N], sib: &[u8; N], bit: usize
     }
 }
 
-/// Core wave-major lockstep verification of a `6,728 B` `BLINCS-128` (`PID = 0x62`) wire signature
+/// Core wave-major lockstep verification of a `6,728 B` `BLINCS` (`PID = 0x62`) wire signature
 /// given prepared `kv_eng` (keyed by `vk = K_V`), `vk`, and message digest `mu`.
 pub(crate) fn verify_core(kv_eng: &HashEngine, vk: &[u8; SIGNET_ID_LEN], mu: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
     let ctr_f = u32::from_le_bytes([sig[WIRE_CTR_F_OFF], sig[WIRE_CTR_F_OFF + 1], sig[WIRE_CTR_F_OFF + 2], sig[WIRE_CTR_F_OFF + 3]]);

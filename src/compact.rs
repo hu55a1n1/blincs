@@ -7,19 +7,19 @@
 use crate::coding::find_subset_counter;
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
-use crate::one_time::{verify_core, wots_pk_single, wots_sign_single};
+use crate::one_time::{wots_pk_single, wots_sign_single};
 use crate::params::{
-    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, CTX_PUBLIC_SEED, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N,
-    PK_SEED_LEN, PublicKey, SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_PK_SEED_OFF,
-    WIRE_SALT_OFF, WIRE_WOTS_OFF, WOTS_LAYER_LEN, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_ht_node, top_heap_slot,
+    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, FORS_K, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N, PK_SEED_LEN, PublicKey,
+    SALT_LEN, SEED_LEN, SecretKey, TOP_LOW_H, WAVE_OFFS, WIRE_CKPTS_OFF, WIRE_CTR_F_OFF, WIRE_CTR_W_OFF, WIRE_PK_SEED_OFF, WIRE_SALT_OFF, WIRE_WOTS_OFF,
+    WOTS_LAYER_LEN, t_ht_node, top_heap_slot,
 };
-use crate::{ImprintError, SignetId, Sink};
+use crate::{ImprintError, SeedMaterial, SignetId, Sink, finalize_signed_output};
 
 /// Number of 16-byte cache slots in [`CompactSignet`]'s serialized top-layer (`h = 7..=14`)
 /// Merkle cache (`256` slots = `4,096` bytes; slot `1` is the root; slot `0` is unused).
 pub const TOP_CACHE_SLOTS: usize = COMPACT_CACHE_SLOTS;
 
-/// Zero-allocation `#![no_std]` `BLINCS-128` (`PID = 0x62`) signing key (zero heap allocations).
+/// Zero-allocation `#![no_std]` `BLINCS` (`PID = 0x62`) signing key (zero heap allocations).
 ///
 /// Key generation streams all `16,384` top-layer leaves through a 14-node (`224 B`) Merkle stack,
 /// optionally writing the `255` upper internal nodes (`h = 7..=14`, `4 KiB`) to external Flash
@@ -42,17 +42,14 @@ impl CompactSignet {
     /// Derive a `CompactSignet` from a 32-byte master seed, emitting every layer-2 internal
     /// cache node at heights `h = 7..=14` (`slot in 1..256`, `4 KiB` total) to `emit_cache_node`.
     pub fn from_seed_with_cache_writer(seed: &[u8; SEED_LEN], mut emit_cache_node: impl FnMut(usize, &[u8; N])) -> Self {
-        ensure_init();
-        let sk = SecretKey::from_seed(seed);
-        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
-        let pub_key = expand_pub_key(&pk_seed);
-        let pub_eng = HashEngine::new(pub_key, Dispatch::OnCore);
+        let mat = SeedMaterial::from_seed(seed);
+        let pub_eng = HashEngine::new(mat.pub_key, Dispatch::OnCore);
 
         // Stream all 16,384 L2 leaves through a 14-node (224 B) Merkle authentication stack.
         let mut stack = [[0u8; N]; H_L2];
         let mut root = [0u8; N];
         for leaf in 0..L2_LEAVES {
-            let mut node = wots_pk_single(&sk, &pub_eng, 2, u32::try_from(leaf).expect("leaf < 16384"));
+            let mut node = wots_pk_single(&mat.sk, &pub_eng, 2, u32::try_from(leaf).expect("leaf < 16384"));
             let mut idx = leaf;
             for (h, slot) in stack.iter_mut().enumerate() {
                 if (idx & 1) == 0 {
@@ -75,19 +72,17 @@ impl CompactSignet {
             }
         }
 
-        let pk = PublicKey::from_root(pk_seed, root);
-        Self { seed: *seed, sk, pk }
+        let pk = PublicKey::from_root(mat.pk_seed, root);
+        Self { seed: mat.seed, sk: mat.sk, pk }
     }
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(seed, id)` pair without
     /// recomputing the top layer. Any mismatch between `seed` and `id` fails closed inside
     /// pre-release `verify_core` on signing (and in the `h = 7` cache check).
     pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Self {
-        ensure_init();
-        let sk = SecretKey::from_seed(seed);
-        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
-        let pk = PublicKey::from_pk_seed_and_vk(pk_seed, *id.as_bytes());
-        Self { seed: *seed, sk, pk }
+        let mat = SeedMaterial::from_seed(seed);
+        let pk = PublicKey::from_pk_seed_and_vk(mat.pk_seed, *id.as_bytes());
+        Self { seed: mat.seed, sk: mat.sk, pk }
     }
 
     /// The 32-byte persisted master seed.
@@ -144,20 +139,7 @@ impl CompactSignet {
     }
 
     fn sign_from_r_mu(&self, r: &[u8; SALT_LEN], mu: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        self.sign_once(r, mu, read_cache_node, out);
-        #[cfg(feature = "glitch-hardening")]
-        {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, mu, read_cache_node, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
-        }
-        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
-        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, out), "BLINCS pre-release self-verify failed");
+        finalize_signed_output(&self.pk, mu, out, |buf| self.sign_once(r, mu, read_cache_node, buf));
     }
 
     #[inline(never)]

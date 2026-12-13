@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Independent pure-Python reference oracle for BLINCS-128 (PID = 0x62).
+"""Independent pure-Python reference oracle for BLINCS (PID = 0x62).
 
-Implements the exact normative BLINCS-128 (0x62) specification using only
+Implements the exact normative BLINCS (0x62) specification using only
 standard unmodified BLAKE3 (keyed hash + keyed XOF block at byte seek `64 * t`
 with `t < 2^58`):
 - Verifying key (32 B): `vk = K_V = keyed_xof_block(pub_w, root, t_k_v())`.
@@ -173,7 +173,7 @@ def fold_wots_otk(pub_w, layer, gi, pk64):
 
 
 def verify(vk, message, sig):
-    """Verify a 6,728-byte BLINCS-128 (0x62) signature using pure standard BLAKE3."""
+    """Verify a 6,728-byte BLINCS (0x62) signature using pure standard BLAKE3."""
     if len(vk) != SIGNET_ID_LEN or len(sig) != IMPRINT_LEN:
         return False
     kv_w = b3.key_words(vk)

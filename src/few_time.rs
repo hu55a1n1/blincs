@@ -1,5 +1,5 @@
 //! Pure `FORS` (`k = 16` trees of height `a = 11`, `T = 2,048` leaves/tree, `32,768` leaves total)
-//! and 4-ary `h_commit` (`16 -> 4 -> 1`) for `BLINCS-128` (`PID = 0x62`).
+//! and 4-ary `h_commit` (`16 -> 4 -> 1`) for `BLINCS` (`PID = 0x62`).
 //!
 //! Host signing selects the silicon-optimal tile width:
 //! - On Apple Silicon (`target_os = "macos"`, 16–32 MiB L2 + SME2): single-wave `16`-tree

@@ -344,7 +344,9 @@ fn generate_and_verify_deterministic_kat_vectors() {
         for c in 0..ctr_f {
             assert!(parse_subset(&kv.compress_at(&mu, t_h_subset(c))).is_none());
         }
-        let sub = parse_subset(&kv.compress_at(&mu, t_h_subset(ctr_f))).unwrap();
+        let x0 = kv.compress_at(&mu, t_h_subset(ctr_f));
+        assert_eq!(u16::from(x0[4]) & crate::params::GRIND_F_MASK, 0, "ctr_f must satisfy 8-bit H_SUBSET grinding");
+        let sub = parse_subset(&x0).unwrap();
         let gi = [sub.j, sub.j >> 7, sub.j >> 14];
         for l in 0..3 {
             let off = WIRE_CTR_W_OFF + 4 * l;

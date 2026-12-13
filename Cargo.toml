@@ -19,7 +19,7 @@ cast_possible_wrap = "deny"
 name = "blincs"
 version = "0.1.0"
 edition = "2024"
-description = "BLINCS-128 (PID = 0x62): stateless hash-based post-quantum signatures on standard BLAKE3."
+description = "BLINCS (PID = 0x62): stateless hash-based post-quantum signatures on standard BLAKE3."
 repository = "https://github.com/servil-software-factory/blincs"
 license = "MIT OR Apache-2.0 OR TGPPL-1.0" # OR BOSL-1.0, see LICENSE-BOSL.txt
 readme = "README.md"
@@ -34,6 +34,7 @@ include = [
     "/SPEC.md",
     "/DESIGN.md",
     "/BENCHMARKS.md",
+    "/CHANGELOG.md",
     "/CONTRIBUTING.md",
     "/README.md",
     "/QUALITY.md",
@@ -52,7 +53,7 @@ std = []
 glitch-hardening = []
 
 [dependencies]
-blake3-servil-core = { version = "=0.17.0", default-features = false }
+blake3-servil-core = { version = "=0.20.0", default-features = false }
 
 [dev-dependencies]
 blincs-verify = { path = "crates/blincs-verify" }

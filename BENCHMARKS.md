@@ -1,4 +1,4 @@
-# Benchmarks: `BLINCS-128` (`PID = 0x62`)
+# Benchmarks: `BLINCS` (`PID = 0x62`)
 
 `blincs` runs strictly single-threaded on the calling thread via **`blake3-servil-core`** (general-purpose Z3-proved counter-tweak single-block primitives across AVX-512, AVX2, Apple SME2, AArch64 NEON, and Arm Helium MVE; zero worker threads, zero background runtime).
 

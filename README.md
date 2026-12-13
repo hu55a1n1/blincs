@@ -1,6 +1,6 @@
 # BLINCS (`blincs` & `blincs-verify`)
 
-**BLINCS-128** (`PID = 0x62`) produces stateless hash-based post-quantum digital signatures in Rust on standard BLAKE3: **32-byte verifying keys** (`vk = K_V`), **6,728-byte signatures**, **zero lookup tables**, and **no signature counters** to synchronize across hosts.
+**BLINCS** (`PID = 0x62`) produces stateless hash-based post-quantum digital signatures in Rust on standard BLAKE3: **32-byte verifying keys** (`vk = K_V`), **6,728-byte signatures**, **zero lookup tables**, and **no signature counters** to synchronize across hosts.
 
 > **Pre-1.0 experimental software (unsupported):** APIs may change before 1.0, and no independent human cryptographic audit has been completed. See [`SECURITY.md`](SECURITY.md) for current boundaries and operational requirements.
 
@@ -53,7 +53,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 | Property | Value |
 |---|---|
-| Algorithm / Suite ID | **BLINCS-128** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, [`blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)) |
+| Algorithm / Suite ID | **BLINCS** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, [`blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)) |
 | Verifying key (`SignetId`) | **32 bytes** (`vk = K_V`) |
 | Signature (`Imprint`) | **6,728 bytes** (`6.57 KiB`, carrying `24 B` `pk_seed` bound via `K_V`, wave-major `[20×7, 16×4]` layout) |
 | Signing key seed (`Signet::seed`) | **32 bytes** |
@@ -71,7 +71,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
 ## Documentation
 
-- [`SPEC.md`](SPEC.md) — Normative byte-level specification for BLINCS-128 (`PID = 0x62`)
+- [`SPEC.md`](SPEC.md) — Normative byte-level specification for BLINCS (`PID = 0x62`)
 - [`DESIGN.md`](DESIGN.md) — Architectural rationale and single-threaded SIMD design
 - [`BENCHMARKS.md`](BENCHMARKS.md) — Compression counts, 7-host silicon results, and Cortex-M footprint
 - [`QUALITY.md`](QUALITY.md) — Verification layers, domain separation checks, and planted-fault controls

@@ -1,11 +1,11 @@
-# Contributing to `blincs` (`BLINCS-128`, `PID = 0x62`)
+# Contributing to `blincs` (`BLINCS`, `PID = 0x62`)
 
-**`blincs`** implements **BLINCS-128** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)) stateless post-quantum digital signatures on standard BLAKE3, accompanied by standalone `#![no_std]` verifier crate `crates/blincs-verify` and independent pure-Python reference `reference/blincs.py`, following the Servil Software Factory Manual ([Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md) and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
+**`blincs`** implements **BLINCS** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)) stateless post-quantum digital signatures on standard BLAKE3, accompanied by standalone `#![no_std]` verifier crate `crates/blincs-verify` and independent pure-Python reference `reference/blincs.py`, following the Servil Software Factory Manual ([Chapter 1: Philosophy, Strategy, Style](https://github.com/servil-software-factory/.github/blob/main/manual/01-philosophy.md) and [Chapter 2: Causal Testing](https://github.com/servil-software-factory/.github/blob/main/manual/02-causal-testing.md)).
 
 ## Repository layout
 
 ```text
-SPEC.md                 Normative byte-level specification for BLINCS-128 (PID = 0x62)
+SPEC.md                 Normative byte-level specification for BLINCS (PID = 0x62)
 DESIGN.md               Architectural rationale (FORS 16×2^11, [7,7,14] hypertree, 32 B vk=K_V, 64 B XOF PRF, WOTS+C σ=72)
 BENCHMARKS.md           Pointers to reproducible compression counts, 7-host silicon benchmarks, and Cortex-M footprint
 QUALITY.md              Verification layers, Causal Testing, and reproduction commands
@@ -28,7 +28,7 @@ tests/
 reference/
   blake3.py             From-spec pure-Python BLAKE3 (35 official test vectors including 64 B / 128 B XOF)
   blincs.py             Independent pure-Python reference oracle (standard BLAKE3 keyed XOF at seek 64*t)
-test_vectors/           Checked-in canonical 6,728-byte BLINCS-128 (0x62) KAT vectors (SHA-256 + BLAKE3 recorded)
+test_vectors/           Checked-in canonical 6,728-byte BLINCS (0x62) KAT vectors (SHA-256 + BLAKE3 recorded)
 tools/
   require_nextest.rs    Sentinel test failing plain `cargo test`
   cargo_lock_hashsets.py BLAKE3 + SHA-256 hashset verification over Cargo.lock
@@ -47,7 +47,7 @@ audits/                 Unedited cross-family review reports
 - **Crash-only:** zero explicit `Drop` implementations and no shutdown hooks; verification uses only stack buffers (zero heap allocation, zero lookup tables).
 - **Minimal audited `unsafe` / zero third-party deps:** root `blincs` enforces `#![deny(unsafe_code)]` (allowing only the audited Linux `getrandom(2)` / macOS `getentropy(2)` FFI wrapper in `src/randomness.rs`, checked by `tools/counts.py`), while `crates/blincs-verify` enforces `#![forbid(unsafe_code)]`. Neither crate has any third-party dependencies beyond `blake3-servil-core`.
 - **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks via [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer (or PR-body line) when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
-- **Terminology:** the algorithm is **BLINCS-128** (`PID = 0x62`, suite `BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`Signet`** / **`CompactSignet`** (signing key), **`SignetId`** (32-byte verifying key `vk = K_V`), **`Imprint`** (6,728-byte signature), **`Sink`**, and **`Randomness`**.
+- **Terminology:** the algorithm is **BLINCS** (`PID = 0x62`, suite `BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`Signet`** / **`CompactSignet`** (signing key), **`SignetId`** (32-byte verifying key `vk = K_V`), **`Imprint`** (6,728-byte signature), **`Sink`**, and **`Randomness`**.
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
 - **Measurement:** time changes with `bench/` or [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) (`clocks`: wall time, core cycles, clock speed, empirical p99 Sign, and background load together) on quiet dedicated hardware.
 

@@ -1,6 +1,6 @@
-# Canonical `BLINCS-128` (`PID = 0x62`) Test Vectors
+# Canonical `BLINCS` (`PID = 0x62`) Test Vectors
 
-Canonical byte-for-byte test vectors for **`BLINCS-128`** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, `32 B` `vk = K_V`, `24 B` `pk_seed` in sig, `[7, 7, 14]` hypertree, `16 × 2^{11}` FORS, `64 B` XOF PRF, zero-table `WOTS+C` `w = 4, L = 64, σ = 72`, 4-ary `64 B` single-block `WOTS_OTK`/`H_COMMIT`, standard BLAKE3 keyed XOF `t < 2^{58}`, `6,728`-byte checkpointed wave-major `[20×7, 16×4]` layout).
+Canonical byte-for-byte test vectors for **`BLINCS`** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, `32 B` `vk = K_V`, `24 B` `pk_seed` in sig, `[7, 7, 14]` hypertree, `16 × 2^{11}` FORS, `64 B` XOF PRF, zero-table `WOTS+C` `w = 4, L = 64, σ = 72`, 4-ary `64 B` single-block `WOTS_OTK`/`H_COMMIT`, standard BLAKE3 keyed XOF `t < 2^{58}`, `6,728`-byte checkpointed wave-major `[20×7, 16×4]` layout).
 
 Every vector in `blincs_0x62_kat.json` is 5-way bit-exact verified across:
 1. Host `blincs::Signet`

@@ -1,4 +1,4 @@
-//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS-128`, `PID = 0x62`).
+//! BLINCS — stateless post-quantum digital signatures in Rust (`BLINCS`, `PID = 0x62`).
 //!
 //! **Pre-1.0 experimental software (unsupported):** wire formats and APIs may change before 1.0,
 //! and no independent human cryptographic audit has been performed. See `SECURITY.md` for details.
@@ -82,8 +82,10 @@ use one_time::verify_core;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, pack_wave_major_wire, sign_hypertree_host};
 #[cfg(feature = "std")]
-use params::{CTX_GENERATE_SIGNET, CTX_PUBLIC_SEED, HtCoords, PublicKey, SecretKey, derive_key, expand_pub_key, first_pk_seed};
-use params::{SALT_LEN, WIRE_SALT_OFF, ct_eq_32, ensure_init, t_k_1};
+use params::{CTX_GENERATE_SIGNET, HtCoords};
+use params::{
+    CTX_PUBLIC_SEED, PK_SEED_LEN, PublicKey, SALT_LEN, SecretKey, WIRE_SALT_OFF, ct_eq_32, derive_key, ensure_init, expand_pub_key, first_pk_seed, t_k_1,
+};
 #[cfg(feature = "std")]
 use std::io;
 
@@ -93,7 +95,7 @@ pub struct InvalidImprint;
 
 impl fmt::Display for InvalidImprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS-128 imprint")
+        f.write_str("invalid BLINCS imprint")
     }
 }
 
@@ -113,7 +115,7 @@ pub enum VerifyError<E> {
 impl<E: fmt::Display> fmt::Display for VerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
+            Self::InvalidImprint => f.write_str("invalid BLINCS imprint"),
             Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
             Self::Producer(e) => write!(f, "message producer failed: {e}"),
         }
@@ -159,7 +161,7 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     }
 }
 
-/// A 6,728-byte `BLINCS-128` (`PID = 0x62`) stateless signature.
+/// A 6,728-byte `BLINCS` (`PID = 0x62`) stateless signature.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
@@ -200,7 +202,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A 32-byte `BLINCS-128` (`PID = 0x62`) verifying key (`vk = K_V`).
+/// A 32-byte `BLINCS` (`PID = 0x62`) verifying key (`vk = K_V`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],
@@ -280,7 +282,45 @@ impl fmt::Debug for SignetId {
     }
 }
 
-/// Host `BLINCS-128` (`PID = 0x62`) signing key holding the 32-byte seed and `512 KiB` cached
+/// Shared deterministic seed expansion for [`Signet`] and [`CompactSignet`].
+pub(crate) struct SeedMaterial {
+    pub(crate) seed: [u8; SEED_LEN],
+    pub(crate) sk: SecretKey,
+    pub(crate) pk_seed: [u8; PK_SEED_LEN],
+    pub(crate) pub_key: [u8; 32],
+}
+
+impl SeedMaterial {
+    pub(crate) fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
+        ensure_init();
+        let sk = SecretKey::from_seed(seed);
+        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
+        let pub_key = expand_pub_key(&pk_seed);
+        Self { seed: *seed, sk, pk_seed, pub_key }
+    }
+}
+
+/// Shared crash-only signing safety shell for [`Signet`] and [`CompactSignet`]:
+/// runs `sign_once`, optionally re-signs and checks constant-time equality under
+/// `glitch-hardening`, and fails closed if pre-release `verify_core` disagrees.
+pub(crate) fn finalize_signed_output(pk: &PublicKey, mu: &[u8; 32], out: &mut [u8; IMPRINT_LEN], sign_once: impl Fn(&mut [u8; IMPRINT_LEN])) {
+    sign_once(out);
+    #[cfg(feature = "glitch-hardening")]
+    {
+        let mut second = [0u8; IMPRINT_LEN];
+        sign_once(&mut second);
+        let second = core::hint::black_box(&second);
+        let mut diff = 0u8;
+        for i in 0..IMPRINT_LEN {
+            diff |= out[i] ^ second[i];
+        }
+        assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
+    }
+    let kv_eng = pk.kv_engine(Dispatch::OnCore);
+    assert!(verify_core(&kv_eng, &pk.vk_bytes(), mu, out), "BLINCS pre-release self-verify failed");
+}
+
+/// Host `BLINCS` (`PID = 0x62`) signing key holding the 32-byte seed and `512 KiB` cached
 /// top-layer Merkle tree (`h = 0..=14`).
 #[cfg(feature = "std")]
 #[derive(Clone)]
@@ -303,14 +343,11 @@ impl Signet {
 
     /// Deterministically derive a `Signet` (and build its `512 KiB` L2 cache) from a 32-byte seed.
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
-        ensure_init();
-        let sk = SecretKey::from_seed(seed);
-        let pk_seed = first_pk_seed(&derive_key(CTX_PUBLIC_SEED, seed));
-        let pub_key = expand_pub_key(&pk_seed);
-        let top_cache = build_top_cache(&sk, pub_key);
+        let mat = SeedMaterial::from_seed(seed);
+        let top_cache = build_top_cache(&mat.sk, mat.pub_key);
         let root = top_cache.root();
-        let pk = PublicKey::from_root(pk_seed, root);
-        Self { seed: *seed, sk, pk, top_cache }
+        let pk = PublicKey::from_root(mat.pk_seed, root);
+        Self { seed: mat.seed, sk: mat.sk, pk, top_cache }
     }
 
     /// The 32-byte persisted master seed.
@@ -350,20 +387,7 @@ impl Signet {
 
     fn sign_from_r_mu(&self, r: &[u8; SALT_LEN], mu: &[u8; 32]) -> Imprint {
         let mut out = [0u8; IMPRINT_LEN];
-        self.sign_once(r, mu, &mut out);
-        #[cfg(feature = "glitch-hardening")]
-        {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, mu, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
-        }
-        let kv_eng = self.pk.kv_engine(Dispatch::OnCore);
-        assert!(verify_core(&kv_eng, &self.pk.vk_bytes(), mu, &out), "BLINCS pre-release self-verify failed");
+        finalize_signed_output(&self.pk, mu, &mut out, |buf| self.sign_once(r, mu, buf));
         Imprint(out)
     }
 

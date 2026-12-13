@@ -1,4 +1,4 @@
-//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for `BLINCS-128` (`PID = 0x62`).
+//! Standalone `#![no_std]`, zero-allocation, zero-ROM-table verifier for `BLINCS` (`PID = 0x62`).
 //!
 //! Provides two independent verification entry points:
 //! - [`SignetId::verify`]: wide-batched wave-major verification over an in-memory `&[u8; 6728]`
@@ -17,13 +17,13 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 
-/// Normative suite identifier for `BLINCS-128` (`PID = 0x62`).
+/// Normative suite identifier for `BLINCS` (`PID = 0x62`).
 pub const SUITE_NAME: &str = "BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14";
 /// Normative protocol identifier (`PID = 0x62`).
 pub const PID: u8 = 0x62;
 /// Byte length of a [`SignetId`] verifying key (`32` bytes: `vk = K_V`).
 pub const SIGNET_ID_LEN: usize = 32;
-/// Byte length of a `BLINCS-128` (`PID = 0x62`) wire signature (`6,728` bytes).
+/// Byte length of a `BLINCS` (`PID = 0x62`) wire signature (`6,728` bytes).
 pub const IMPRINT_LEN: usize = 6_728;
 
 const N: usize = 16;
@@ -131,7 +131,7 @@ pub struct InvalidImprint;
 
 impl fmt::Display for InvalidImprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS-128 imprint")
+        f.write_str("invalid BLINCS imprint")
     }
 }
 
@@ -149,7 +149,7 @@ pub enum StreamVerifyError<E> {
 impl<E: fmt::Display> fmt::Display for StreamVerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
+            Self::InvalidImprint => f.write_str("invalid BLINCS imprint"),
             Self::Reader(e) => write!(f, "signature reader failed: {e}"),
         }
     }
@@ -164,7 +164,7 @@ impl<E: Error + 'static> Error for StreamVerifyError<E> {
     }
 }
 
-/// 32-byte `BLINCS-128` (`PID = 0x62`) verifying key (`vk = K_V`).
+/// 32-byte `BLINCS` (`PID = 0x62`) verifying key (`vk = K_V`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],

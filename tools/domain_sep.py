@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static domain-separation and key-role boundary check for BLINCS-128 (PID = 0x62)."""
+"""Static domain-separation and key-role boundary check for BLINCS (PID = 0x62)."""
 
 import os
 import re
