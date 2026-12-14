@@ -94,7 +94,6 @@ impl TopCache {
 /// Compute `count` (`<= MAX_WOTS_TILE`) contiguous WOTS+C public leaves at `(layer, gi_start..)`
 /// using `64 B` XOF PRF, zero-counter strided chains, and 4-ary `WOTS_OTK`.
 #[cfg(feature = "std")]
-#[allow(clippy::too_many_arguments)]
 fn gen_wots_leaves_tile(
     sc: &mut WotsTileScratch,
     sk: &SecretKey,
@@ -201,7 +200,6 @@ struct DynL0L1 {
 /// zero-counter sequential Merkle compression for `h = 0..3` and fusing their top 4 levels
 /// (`16 -> 8 -> 4 -> 2`) to eliminate 1-lane tail calls.
 #[cfg(feature = "std")]
-#[allow(clippy::too_many_arguments)]
 fn build_dyn_trees_l0_l1(
     sk: &SecretKey,
     pub_bulk: &HashEngine,
@@ -443,7 +441,6 @@ pub(crate) fn wots_sign_single(sk: &SecretKey, pub_eng: &HashEngine, layer: u8, 
 
 /// Pack all signature sections into the normative `6,728 B` wave-major wire layout (`[20×7, 16×4]`).
 #[cfg(feature = "std")]
-#[allow(clippy::too_many_arguments)]
 pub(crate) fn pack_wave_major_wire(
     r: &[u8; SALT_LEN],
     pk_seed: &[u8; PK_SEED_LEN],

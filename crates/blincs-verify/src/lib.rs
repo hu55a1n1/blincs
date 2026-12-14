@@ -403,7 +403,6 @@ fn stream_wots_layer<E>(
 }
 
 #[inline(never)]
-#[allow(clippy::too_many_arguments)]
 fn stream_merkle_waves<E>(
     pub_th: &TreeHasher,
     j: u32,
@@ -463,7 +462,6 @@ fn stream_merkle_waves<E>(
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-#[allow(clippy::type_complexity)]
 fn verify_phase1_slice(
     pub_th: &TreeHasher,
     j: u32,
@@ -675,7 +673,6 @@ fn verify_wots_slice(pub_th: &TreeHasher, gi: &[u32; HT_LAYERS], digits: &[[u8; 
 }
 
 #[cfg_attr(target_arch = "arm", inline(never))]
-#[allow(clippy::too_many_arguments)]
 fn verify_merkle_waves_slice(
     pub_th: &TreeHasher,
     j: u32,

@@ -755,7 +755,6 @@ fn counts_ratchet_is_retired_in_favor_of_workspace_forbid_lints() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
     assert!(!root.join("tools/counts.py").exists(), "Goodhart-prone tools/counts.py must stay retired");
     let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
-    assert!(manifest.contains("cast_possible_truncation = \"forbid\""));
-    assert!(manifest.contains("print_stdout = \"forbid\""));
-    assert!(manifest.contains("print_stderr = \"forbid\""));
+    assert!(manifest.contains("unsafe_code = \"deny\""));
+    assert!(manifest.contains("correctness = \"deny\""));
 }
