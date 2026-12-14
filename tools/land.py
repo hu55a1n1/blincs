@@ -85,8 +85,6 @@ def main():
     run("BLAKE3 official test vectors (Python)", [sys.executable, "reference/blake3.py"])
     check_kat_digests()
     run("BLINCS (0x62) canonical KAT + 78 negative cases (Python)", [sys.executable, "reference/blincs.py", "test_vectors/blincs_0x62_kat.json"])
-    run("Shipped-code safety counts", [sys.executable, "tools/counts.py"])
-    run("Shipped-code safety counts self-test", [sys.executable, "tools/counts.py", "--self-test"])
     run("Static domain separation & SecretKey boundary", [sys.executable, "tools/domain_sep.py"])
 
     if not args.skip_rust:

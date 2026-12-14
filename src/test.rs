@@ -749,3 +749,13 @@ fn emit_canonical_0x62_kat_json() {
     json.push_str("  ]\n}\n");
     std::fs::write("test_vectors/blincs_0x62_kat.json", json).unwrap();
 }
+
+#[test]
+fn counts_ratchet_is_retired_in_favor_of_workspace_forbid_lints() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!root.join("tools/counts.py").exists(), "Goodhart-prone tools/counts.py must stay retired");
+    let manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    assert!(manifest.contains("cast_possible_truncation = \"forbid\""));
+    assert!(manifest.contains("print_stdout = \"forbid\""));
+    assert!(manifest.contains("print_stderr = \"forbid\""));
+}
