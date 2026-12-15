@@ -1,16 +1,16 @@
-# Canonical `BLINCS` (`PID = 0x62`) Test Vectors
+# Canonical `BLINCS-128` (`SLINCS-128[BLAKE3]`, `rev 2026-12-10-r2`) Test Vectors
 
-Canonical byte-for-byte test vectors for **`BLINCS`** (`BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14`, `PID = 0x62`, `32 B` `vk = K_V`, `24 B` `pk_seed` in sig, `[7, 7, 14]` hypertree, `16 × 2^{11}` FORS, `64 B` XOF PRF, zero-table `WOTS+C` `w = 4, L = 64, σ = 72`, 4-ary `64 B` single-block `WOTS_OTK`/`H_COMMIT`, standard BLAKE3 keyed XOF `t < 2^{58}`, `6,728`-byte checkpointed wave-major `[20×7, 16×4]` layout).
+Canonical byte-for-byte test vectors for **`BLINCS-128`** (`SLINCS-128[BLAKE3]`, `rev 2026-12-10-r2`, `64 B` seed, `48 B` verifying key `pk_seed || root`, `[8, 8, 14]` hypertree, `16 × 2^{11}` FORS, `32 B` folded Dual PRF on `0x4`/`0x8`, zero-grinding zero-table `WOTS-MT` `w = 5, L = 64, S = 89`, 4-ary `64 B` single-block `WOTS_QUAD`/`FORS_ROOT`, standard BLAKE3 keyed compression `t < 2^{58}`, `6,656`-byte fixed wire layout).
 
-Every vector in `blincs_0x62_kat.json` is 5-way bit-exact verified across:
+Every vector in `blincs_v2_kat.json` is 5-way bit-exact verified across:
 1. Host `blincs::Signet`
 2. `#![no_std]` `blincs::CompactSignet`
 3. `#![no_std]` `blincs_verify::SignetId::verify` (slice)
-4. `#![no_std]` `blincs_verify::SignetId::verify_streaming` (forward-streaming `0 -> 6,728 B`)
+4. `#![no_std]` `blincs_verify::SignetId::verify_streaming` (forward-streaming `0 -> 6,656 B`)
 5. Independent pure-Python standard-BLAKE3 oracle [`reference/blincs.py`](../reference/blincs.py)
 
-## `blincs_0x62_kat.json`
+## `blincs_v2_kat.json`
 
-- **SHA-256:** `3ee967c8585d049ffa0cc8ce94b8a21f0cfb7713bf1b1b88cfc305b378c1606f`
-- **BLAKE3:**  `431e251dcedb9db813d0b2675b1356540c02c633b50f181312deff5779ff1687`
-- **Vectors (`3 × 6,728 B`):** empty (`0 B`), short ASCII (`27 B`), and multi-chunk (`1,025 B`), verifying normative smallest `ctr_f` and `ctr_w < 2^{21}` plus 78 negative conformance cases (26 per vector) across every wire section.
+- **SHA-256:** `f2a8d7e4235166fdfaa677e485e45e3ab5ed11b23de1ea829a4465437a5d6cb3`
+- **BLAKE3:**  `8a2b93ad1a2194066dc03da1949619ab2fea13c69cee84fdd7f932e3596b2aae`
+- **Vectors (`3 × 6,656 B`):** empty (`0 B`), short ASCII (`27 B`), and multi-chunk (`1,025 B`), plus 87 negative conformance cases (29 per vector) across every wire section.

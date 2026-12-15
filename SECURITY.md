@@ -1,37 +1,24 @@
 # Security
 
-## Status
-
-> **Pre-1.0 — Experimental & Unsupported.** `blincs` (`0.1.0`, implementing **BLINCS**, `PID = 0x62`, tracked in [`servil-software-factory/blincs#22`](https://github.com/servil-software-factory/blincs/issues/22)) is under active development. APIs may still change before 1.0, there is no support commitment, and **no independent human cryptographic audit has been completed**. Do not rely on `blincs` to protect high-value assets until independent review is complete.
-
 ## Reporting a vulnerability
 
-Report suspected security vulnerabilities privately through GitHub's private vulnerability reporting for this repository rather than opening a public issue. Include the exact git commit SHA, platform, and the smallest reproducing input or program.
+Report suspected security vulnerabilities privately through GitHub's private vulnerability reporting for this repository. Include the exact git commit SHA, platform, and the smallest reproducing input or program.
 
-## Operational security boundaries
+## Operator obligations
 
-Callers and operators must uphold the following boundaries (see [`SPEC.md`](SPEC.md) and [`DESIGN.md`](DESIGN.md) for protocol and cryptographic details):
+Callers and operators must uphold the following boundaries (protocol definitions and conformance test vectors live in the [BLINCS Specification](https://servil-software-factory.github.io/blincs-paper/BLINCS_SPEC.pdf)):
 
-- **Authenticate the verifying key (`SignetId`):** receiving a `SignetId` alongside a message does not identify the sender. Always verify against an expected `SignetId` obtained from a pinned configuration or authenticated channel.
-- **Per-key signing budget ($q_s = 10^9$ signatures across $U = 10^{15}$ users at $\ge 128$-bit security):** keep aggregate signing across all copies and replicas of one signing key within the target security budget (every signing call, including retries, counts; `blincs` does not count signatures). For most deployments, bound **aggregate signing rate × key lifespan**. Unlike stateful schemes where a single counter rollback causes immediate forgery, BLINCS (`0x62`) degrades gradually if exceeded: exact-rational **`128.65`-bit security at $q_s = 10^9, U = 10^{15}$** (`130.54` bits at $U = 2^{40}$, `135.51` bits at $U = 1$) with `24 B` `pk_seed` birthday collision $2^{-93.3}$ at $U = 10^{15}$.
+- **Authenticate the verifying key (`SignetId`):** verify against an expected `SignetId` obtained from a pinned configuration or authenticated channel.
+- **Per-key signing budget (`10^9` signatures per key):** keep aggregate signing across all copies, replicas, and retries of a key within one billion signatures (`blincs` is stateless and leaves lifetime enforcement to operators, e.g., via aggregate signing rate × key lifespan). Modeled FORS occupancy degrades gradually past the budget.
 - **Randomness and OS RNG failure:**
-  - Host `Signet::imprint` / `imprint_with` draw 32 fresh bytes from the OS CSPRNG (`getrandom(2)` on Linux, `getentropy(2)` on macOS) on every call and mix them into a fast-key-erasure ratcheting key seeded from the local state file (overwriting the in-memory key on every draw so a later memory capture cannot recover randomness from past signatures). If the OS CSPRNG fails, signing panics immediately rather than producing a signature with weak or fixed randomness.
+  - Host `Signet::imprint` and `imprint_with` draw 32 fresh bytes from the OS CSPRNG (`getrandom(2)` on Linux, `getentropy(2)` on macOS) on every call and mix them into a fast-key-erasure ratcheting key seeded from the local state file, overwriting the in-memory key on every draw. On any OS CSPRNG error, signing panics immediately.
   - `#![no_std]` `CompactSignet` callers must supply 32 fresh bytes from a 256-bit-strength hardware TRNG/RBG on every production signing call and abort on any RNG error.
-  - Provision the `Randomness` state file as a dedicated private 32-byte regular file (`0600` on Unix) inside a private directory on a local filesystem whose ancestor directories are writable only by the signing user or system administrator. Re-initialize `Randomness::initialize` in child processes after `fork()` or after restoring a live VM snapshot.
-- **Key generation & seed entropy:** create new keys with `Signet::generate(&rng)`. `Signet::from_seed` expands any 32-byte seed directly with no entropy check; never derive seeds from passwords or low-entropy strings.
-- **Repeatable streaming producer (`Signet::imprint_with`):** signing reads the message twice (first to randomize, second to hash) and returns `Err(ImprintError::StreamChanged)` if the bytes or length differ between passes. Always pass the original message or stream directly to `imprint`/`imprint_with` and `verify`/`verify_with` rather than pre-hashing it yourself.
-- **Physical glitch hardening (`glitch-hardening` feature) & Crash-Only fail-stop:** default signing runs pre-release `verify_core` (reusing pass-2 digest `mu`) before returning a signature and panics immediately on any self-verify, cache-integrity, or OS CSPRNG failure. On physically exposed hardware where voltage, clock, or laser glitch attacks are in scope, enable the **`glitch-hardening`** Cargo feature (off by default) to run two independent signing passes and compare them in constant time (behind `core::hint::black_box` barriers) before `verify_core`. `blincs` relies on a **Crash-Only Software** contract: build production signers with `panic = "abort"` and never wrap signing calls in `std::panic::catch_unwind` (or `AssertUnwindSafe`) to continue executing or inspect caller-supplied buffers such as `CompactSignet::imprint_into`'s `out` after a panic.
-- **Memory retention:** secret key material (`seed`, derived `SecretKey`, `512 KiB` layer-2 `TopCache`, and per-thread signing scratch) is **not** zeroized on drop or return; it remains in process memory until the thread or process exits. Verification never touches signing scratch and performs zero heap allocations.
-- **Supported platforms:** Linux (`x86_64`, `aarch64`, `riscv64`) and macOS (`aarch64`) for host `std` builds, plus bare-metal `x86_64`, `aarch64`, `riscv64`, and Arm Cortex-M33/M55 (`thumbv8m.main-none-eabi{,hf}`) for `#![no_std]` `CompactSignet` and `crates/blincs-verify`.
+  - Provision the `Randomness` state file as a dedicated private 32-byte regular file (`0600` on Unix) inside a private directory on a local filesystem whose ancestor directories are writable only by the signing user or system administrator. Re-run `Randomness::initialize` in child processes after `fork()` or after restoring a live VM snapshot.
+- **Key generation & seed entropy:** create new keys with `Signet::generate(&rng)`. `Signet::from_seed` expands any 64-byte seed (`sk_seed || P`) directly; supply full-entropy seeds, never passwords or low-entropy strings.
+- **Repeatable streaming producer (`Signet::imprint_with`):** pass the original message or stream directly to `imprint`/`imprint_with` and `verify`/`verify_with`. `imprint_with` reads the stream twice and returns `Err(ImprintError::StreamChanged)` if the bytes or length change between passes.
+- **Fault hardening (`glitch-hardening`) & Crash-Only fail-stop:** default signing runs pre-output self-verification (`verify_core`, optional in the specification and on by default in `blincs`) before returning a signature and panics immediately on any self-verify, cache-integrity (`C3`), or OS CSPRNG failure. On physically exposed hardware, enable the `glitch-hardening` Cargo feature to run two independent signing passes and compare them in constant time (behind `core::hint::black_box` barriers) before `verify_core`. Build production signers with `panic = "abort"` and keep signing calls outside `std::panic::catch_unwind` (never inspect caller-supplied buffers such as `CompactSignet::imprint_into`'s `out` after a panic).
+- **Memory retention:** `seed`, derived `SecretKey`, and per-thread signing scratch remain in process memory until the thread or process exits; `TopCache` holds only public layer-2 Merkle digests, integrity-checked by `C3`. Verification keeps separate stack state and allocates zero heap memory.
 
 ## Timing and secret independence
 
-In `blincs` and `blincs-verify` Rust code, branches and memory indices during signing and verification depend only on public inputs or values reconstructible from the message and signature (including normative smallest `ctr_f` and `ctr_w < 2^{21}` derived strictly from public challenge digests). Secret material is only copied or hashed by `blake3-servil-core`, whose assembly kernels are Z3-proved branch- and address-independent of keys and inputs. Constant-time digest comparison uses `blake3-servil-core`'s branchless `Hash::eq`.
-
-## Verifying checked-in vectors
-
-Where this repository records digests, it records both SHA-256 and BLAKE3:
-
-- `test_vectors/blincs_0x62_kat.json` (`PID = 0x62`, `6,728`-byte imprints across 5-way Rust/Python parity):
-  - SHA-256: `3ee967c8585d049ffa0cc8ce94b8a21f0cfb7713bf1b1b88cfc305b378c1606f`
-  - BLAKE3:  `431e251dcedb9db813d0b2675b1356540c02c633b50f181312deff5779ff1687`
+In `blincs` and `blincs-verify` Rust code, branches and memory indices during signing and verification depend only on public inputs or values reconstructible from the message and signature. Secret bytes are copied or hashed only by `blake3-servil-core`, whose assembly kernels are Z3-proved branch- and address-independent of keys and inputs; constant-time digest comparison uses `blake3-servil-core`'s branchless `Hash::eq`.

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for BLINCS (PID = 0x62).
+"""Planted-fault positive controls for BLINCS-128 (SLINCS-128[BLAKE3]).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.
@@ -16,31 +16,23 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 CONTROLS = [
     (
-        "H_SUBSET 8-bit grinding predicate checked in parse_subset()",
+        "WOTS-MT Pascal diagonal transition computes exact CNS subset",
         "src/coding.rs",
-        "    let gf = u16::from(x0[4]) & GRIND_F_MASK;\n    if gf != 0 {\n        return None;\n    }",
-        "    let _ = GRIND_F_MASK;",
-        "generate_and_verify_deterministic_kat_vectors",
-        [],
-    ),
-    (
-        "WOTS+C popcnt digit sum matches decode_wots_digits()",
-        "src/coding.rs",
-        "    let sum = lo.count_ones() + hi.count_ones() + (lo & 0xAAAA_AAAA_AAAA_AAAA).count_ones() + (hi & 0xAAAA_AAAA_AAAA_AAAA).count_ones();",
-        "    let sum = lo.count_ones() + hi.count_ones();",
-        "swar_wots_digit_sum_matches_decode_across_samples",
+        "fn cns_step_u64(x: u32, tz: u32, inv: u64, c: &mut u64, m: &mut u32, r: &mut u64, pm: &mut u64) {\n    let pick = (*m > 0) && (*r >= *c);\n    let fac = if pick { *m } else { x.wrapping_sub(*m) };",
+        "fn cns_step_u64(x: u32, tz: u32, inv: u64, c: &mut u64, m: &mut u32, r: &mut u64, pm: &mut u64) {\n    let pick = (*m > 0) && (*r >= *c);\n    let fac = if pick { m.saturating_sub(1) } else { x.wrapping_sub(*m) };",
+        "fast_wots_mt_unrank_matches_naive_and_kat_and_antichain",
         [],
     ),
     (
         "SignetId::verify_bytes enforces verify_core() result",
         "src/lib.rs",
-        "        if verify_core(&kv_eng, &self.bytes, &mu, sig) { Ok(()) } else { Err(InvalidImprint) }",
-        "        let _ = (&kv_eng, &self.bytes, &mu, sig);\n        Ok(())",
-        "exhaustive_negative_tamper_and_suf_cma_checks",
+        "        if verify_core(&pub_eng, &root, &x, sig) { Ok(()) } else { Err(InvalidImprint) }",
+        "        let _ = (&pub_eng, &root, &x, sig);\n        Ok(())",
+        "exhaustive_negative_tamper_and_cache_rules",
         [],
     ),
     (
-        "derive_r_mu_from_stream rejects producer mutating length or bytes across passes (Signet & CompactSignet)",
+        "derive_r_x_from_stream rejects producer mutating length or bytes across passes",
         "src/content.rs",
         "    if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {\n        return Err(ImprintError::StreamChanged);\n    }",
         "    let _ = (len1, recheck.total_bytes, recheck.recheck_salt);",
@@ -66,16 +58,16 @@ CONTROLS = [
     (
         "Randomness::initialize atomically rejects symlinks via O_NOFOLLOW",
         "src/randomness.rs",
-        "        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {",
-        "        OpenOptions::new().read(true).open(path).map_err(|e| {",
+        "        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {",
+        "        OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).map_err(|e| {",
         "randomness_ratchet_and_sink_overflow_reject_fail_closed",
         [],
     ),
     (
         "Randomness::initialize rejects non-private file permissions (mode & 0o077 != 0)",
         "src/randomness.rs",
-        "        if meta.permissions().mode() & 0o077 != 0 {",
-        "        if false {",
+        "    if meta.permissions().mode() & 0o077 != 0 {",
+        "    if false {",
         "randomness_ratchet_and_sink_overflow_reject_fail_closed",
         [],
     ),
@@ -88,84 +80,116 @@ CONTROLS = [
         [],
     ),
     (
-        "blincs-verify streaming rejects ctr_w >= CTR_W_LIMIT (2^21)",
+        "blincs-verify streaming enforces constant-time root equality check",
         "crates/blincs-verify/src/lib.rs",
-        "            if *slot >= CTR_W_LIMIT {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
-        "            let _ = (*slot, CTR_W_LIMIT);",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
+        "        let _ = (cur, root);\n        Ok(())",
+        "canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives",
         ["-p", "blincs-verify"],
     ),
     (
-        "blincs-verify streaming rejects WOTS+C digit sum != 72",
+        "blincs-verify slice verify enforces constant-time root equality check",
         "crates/blincs-verify/src/lib.rs",
-        "            if sum != WOTS_SIGMA {\n                return Err(StreamVerifyError::InvalidImprint);\n            }",
-        "            let _ = (sum, WOTS_SIGMA);",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
+        "    ct_eq_16(&cur, expected_root)\n}",
+        "    let _ = (cur, expected_root);\n    true\n}",
+        "canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives",
         ["-p", "blincs-verify"],
     ),
     (
-        "blincs-verify streaming enforces constant-time 4-checkpoint and vk = K_V binding check",
-        "crates/blincs-verify/src/lib.rs",
-        "        if ct_eq_4_nodes_and_vk(&[computed_val0, cur_l0, cur_l1, cur_l2_lo], &ckpts, &computed_vk, &self.bytes) {\n            Ok(())\n        } else {\n            Err(StreamVerifyError::InvalidImprint)\n        }",
-        "        let _ = (computed_val0, cur_l0, cur_l1, cur_l2_lo, ckpts, computed_vk, self.bytes);\n        Ok(())",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
-        ["-p", "blincs-verify"],
-    ),
-    (
-        "blincs-verify parse_subset enforces 8-bit grinding predicate",
-        "crates/blincs-verify/src/lib.rs",
-        "    if (u16::from(x0[4]) & GRIND_F_MASK) != 0 {\n        return None;\n    }",
-        "    let _ = GRIND_F_MASK;",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
-        ["-p", "blincs-verify"],
-    ),
-    (
-        "Host verify_core enforces constant-time 4-checkpoint and vk = K_V binding check",
+        "Host verify_core enforces constant-time root equality check",
         "src/one_time.rs",
-        "    ct_eq_4_nodes_and_vk(&[computed_val0, cur[16], cur[17], cur[18]], &ckpts, &computed_vk, vk)",
-        "    let _ = (computed_val0, cur, ckpts, computed_vk, vk);\n    true",
-        "blincs_spec_tables7_8_e2e_kats_and_78_negative_conformance_cases",
+        "    ct_eq_16(&cur, expected_root)\n}",
+        "    let _ = (cur, expected_root);\n    true\n}",
+        "canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives",
         [],
     ),
     (
-        "ct_eq_4_nodes_and_vk rejects vk = K_V mismatch (binds 24-byte pk_seed)",
-        "src/params.rs",
-        "    let eq2 = ct_eq_32(comp_vk, vk);\n    eq0 & eq1 & eq2",
-        "    let _ = (comp_vk, vk);\n    eq0 & eq1",
-        "exhaustive_negative_tamper_and_suf_cma_checks",
-        [],
-    ),
-    (
-        "blincs-verify ct_eq_4_nodes_and_vk rejects vk = K_V mismatch (isolates L2_hi / pk_seed binding)",
-        "crates/blincs-verify/src/lib.rs",
-        "    let eq2 = Hash::from_bytes(*comp_vk) == *vk;\n    eq0 & eq1 & eq2",
-        "    let _ = (comp_vk, vk);\n    eq0 & eq1",
-        "canonical_blincs_0x62_kat_vectors_verify_slice_and_streaming",
-        ["-p", "blincs-verify"],
-    ),
-    (
-        "CompactSignet::imprint_with_into routes through derive_r_mu_from_stream recheck",
+        "CompactSignet enforces C1 root binding on load",
         "src/compact.rs",
-        "        let (r, mu) = crate::content::derive_r_mu_from_stream(&self.sk, &self.pk, opt_rand, feed)?;",
-        "        let _ = feed;\n        let (r, mu) = ([0u8; 32], [0u8; 32]);",
+        '        assert!(ct_eq_16(&cached_root, self.pk.root()), "CompactSignet L2 cache C1 root mismatch");',
+        "        let _ = cached_root;",
+        "exhaustive_negative_tamper_and_cache_rules",
+        [],
+    ),
+    (
+        "CompactSignet enforces C2 h=7 pruned-subtree check",
+        "src/compact.rs",
+        '        assert!(ct_eq_16(&sub_root, &cached_h7), "CompactSignet L2 cache C2 subtree mismatch at h=7");',
+        "        let _ = cached_h7;",
+        "exhaustive_negative_tamper_and_cache_rules",
+        [],
+    ),
+    (
+        "CompactSignet enforces C3 upper-cache path integrity against PK root",
+        "src/compact.rs",
+        '        assert!(ct_eq_16(&cur, self.pk.root()), "CompactSignet L2 cache C3 path integrity mismatch");',
+        "        let _ = cur;",
+        "exhaustive_negative_tamper_and_cache_rules",
+        [],
+    ),
+    (
+        "CompactSignet::imprint_with_into routes through derive_r_x_from_stream recheck",
+        "src/compact.rs",
+        "        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.pk, opt_rand, feed)?;",
+        "        let _ = feed;\n        let (r, x) = ([0u8; 32], [0u8; 32]);",
         "streaming_imprint_with_and_verify_with_reject_mutation",
         [],
     ),
     (
-        "ARM low-stack verify_wots_low_stack executes exact WOTS+C chain steps",
+        "ARM low-stack verify_wots_layer_low_stack executes exact WOTS-MT chain steps",
         "src/one_time.rs",
-        "                let start = WOTS_STEPS - digits[l][c];",
-        "                let start = WOTS_STEPS;",
-        "arm_low_stack_wots_matches_host_pingpong_on_kat_signatures",
+        "                if v[c] >= min_v {",
+        "                if v[c] > min_v {",
+        "arm_low_stack_wots_matches_host_pingpong",
         [],
     ),
     (
-        "blincs-verify ARM low-stack verify_wots_slice_low_stack executes exact WOTS+C step predicate",
+        "blincs-verify ARM low-stack verify_wots_slice_low_stack executes exact WOTS-MT step predicate",
         "crates/blincs-verify/src/lib.rs",
-        "                    if digits[l][c] >= min_d {",
-        "                    if digits[l][c] > min_d {",
+        "        for (k, g) in grp.iter_mut().enumerate() {\n            let off = (c_base + k) * N;\n            g.copy_from_slice(&wots_wire[off..off + N]);\n        }\n        for step in 0..WOTS_STEPS {\n            let min_v = WOTS_STEPS - step;\n            let mut cnt = 0usize;\n            for (k, &elem) in grp.iter().enumerate() {\n                let c = c_base + k;\n                if v[c] >= min_v {",
+        "        for (k, g) in grp.iter_mut().enumerate() {\n            let off = (c_base + k) * N;\n            g.copy_from_slice(&wots_wire[off..off + N]);\n        }\n        for step in 0..WOTS_STEPS {\n            let min_v = WOTS_STEPS - step;\n            let mut cnt = 0usize;\n            for (k, &elem) in grp.iter().enumerate() {\n                let c = c_base + k;\n                if v[c] > min_v {",
         "arm_low_stack_wots_matches_wide_slice_path",
         ["-p", "blincs-verify", "--lib"],
+    ),
+    (
+        "CompactSignet::try_from_seed_and_id rejects mismatched pk_seed",
+        "src/compact.rs",
+        "        if !ct_eq_32(&p, &id_p) {\n            return Err(SeedIdMismatch);\n        }",
+        "        let _ = id_p;",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
+    ),
+    (
+        "hash_message_with checks sink.overflowed before propagating Write error",
+        "src/content.rs",
+        "    let mut sink = Sink::new(&mut primary, None);\n    let res = produce(&mut sink);\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }\n    res?;",
+        "    let mut sink = Sink::new(&mut primary, None);\n    produce(&mut sink)?;\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }",
+        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
+        [],
+    ),
+    (
+        "wots_mt_unrank_active places active buckets in exact (b4, b3, b2, b1) wave order",
+        "src/coding.rs",
+        "    active[0..6].copy_from_slice(&b4[..6]);\n    active[6..15].copy_from_slice(&b3[..9]);",
+        "    active[0..6].copy_from_slice(&b3[..6]);\n    active[6..15].copy_from_slice(&b3[..9]);",
+        "canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives",
+        [],
+    ),
+    (
+        "wots_mt_unrank_active 2-step BINOM transition computes exact second-bit threshold",
+        "src/coding.rs",
+        "    let c1 = if p0 { c1p } else { c1s };",
+        "    let c1 = if p0 { c1s } else { c1p };",
+        "wots_mt_unrank_active_matches_wots_mt_unrank_exhaustive",
+        [],
+    ),
+    (
+        "verify_batch_tile enforces constant-time per-signature root equality check",
+        "src/one_time.rs",
+        "    for (s, dst) in out.iter_mut().enumerate() {\n        *dst = if ct_eq_16(&sc.cur[s], expected_root) { Ok(()) } else { Err(InvalidImprint) };\n    }",
+        "    for dst in out.iter_mut() {\n        *dst = Ok(());\n    }",
+        "verify_batch_matches_single_verify_across_sizes_and_tamper",
+        [],
     ),
 ]
 
@@ -207,11 +231,7 @@ def main():
 
     with tempfile.TemporaryDirectory(prefix="blincs_controls_") as td:
         work = os.path.join(td, "repo")
-        shutil.copytree(
-            ROOT,
-            work,
-            ignore=shutil.ignore_patterns("target", ".git", "__pycache__"),
-        )
+        shutil.copytree(ROOT, work, ignore=shutil.ignore_patterns("target", ".git", "__pycache__"))
         target_dir = os.path.join(td, "target")
         env = os.environ.copy()
         env["CARGO_TARGET_DIR"] = target_dir
@@ -219,9 +239,7 @@ def main():
         if base.returncode != 0:
             print(f"controls.py: unmutated baseline FAILED:\n{base.stdout}\n{base.stderr}", file=sys.stderr)
             return 1
-        selected = [
-            (i, c) for i, c in enumerate(CONTROLS, 1) if args.only is None or i == args.only
-        ]
+        selected = [(i, c) for i, c in enumerate(CONTROLS, 1) if args.only is None or i == args.only]
         ok = True
         for i, (desc, rel_path, old, new, test_name, extra_args) in selected:
             if not run_control(work, target_dir, i, desc, rel_path, old, new, test_name, extra_args):

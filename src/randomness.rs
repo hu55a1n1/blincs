@@ -58,9 +58,27 @@ pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
         Ok(bytes)
     }
 
-    #[cfg(not(any(target_os = "linux", target_os = "macos")))]
+    #[cfg(target_os = "windows")]
     {
-        compile_error!("blincs `std` requires Linux (`getrandom(2)`) or macOS (`getentropy(2)`); for bare-metal targets build with `default-features = false`")
+        #[link(name = "bcrypt")]
+        unsafe extern "system" {
+            fn BCryptGenRandom(h_algorithm: *mut core::ffi::c_void, pb_buffer: *mut u8, cb_buffer: u32, dw_flags: u32) -> i32;
+        }
+        const BCRYPT_USE_SYSTEM_PREFERRED_RNG: u32 = 0x0000_0002;
+        // Sound: `bytes` is valid writable memory of length 32; `h_algorithm = null` with
+        // `BCRYPT_USE_SYSTEM_PREFERRED_RNG` draws from the Windows kernel CSPRNG.
+        let status = unsafe { BCryptGenRandom(core::ptr::null_mut(), bytes.as_mut_ptr(), 32, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+        if status != 0 {
+            return Err(io::Error::other(format!("Windows BCryptGenRandom failed with NTSTATUS 0x{:08x}", status as u32)));
+        }
+        Ok(bytes)
+    }
+
+    #[cfg(not(any(target_os = "linux", target_os = "macos", target_os = "windows")))]
+    {
+        compile_error!(
+            "blincs `std` requires Linux (`getrandom(2)`), macOS (`getentropy(2)`), or Windows (`BCryptGenRandom`); for bare-metal targets build with `default-features = false`"
+        )
     }
 }
 
@@ -147,12 +165,32 @@ const O_NOFOLLOW: i32 = 0x0100;
         target_arch = "powerpc64"
     )
 ))]
+const O_NONBLOCK: i32 = 0o0000_4000;
+#[cfg(target_os = "macos")]
+const O_NONBLOCK: i32 = 0x0004;
+
+#[cfg(all(
+    target_os = "linux",
+    any(
+        target_arch = "x86",
+        target_arch = "x86_64",
+        target_arch = "riscv32",
+        target_arch = "riscv64",
+        target_arch = "loongarch64",
+        target_arch = "s390x",
+        target_arch = "arm",
+        target_arch = "aarch64",
+        target_arch = "powerpc",
+        target_arch = "powerpc64"
+    )
+))]
 const ELOOP: i32 = 40;
 #[cfg(target_os = "macos")]
 const ELOOP: i32 = 62;
 
 #[cfg(not(any(
     target_os = "macos",
+    target_os = "windows",
     all(
         target_os = "linux",
         any(
@@ -170,13 +208,14 @@ const ELOOP: i32 = 62;
     )
 )))]
 compile_error!(
-    "blincs `std` requires an explicit atomic O_NOFOLLOW + ELOOP ABI definition (Linux on supported arches or macOS); use `default-features = false` for `#![no_std]`"
+    "blincs `std` requires an explicit atomic no-follow ABI definition (Linux on supported arches, macOS, or Windows); use `default-features = false` for `#![no_std]`"
 );
 
+#[cfg(unix)]
 fn open_private_regular_file(path: &Path) -> io::Result<File> {
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
-        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW).open(path).map_err(|e| {
+        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {
             if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
         })?
     };
@@ -184,12 +223,31 @@ fn open_private_regular_file(path: &Path) -> io::Result<File> {
     if !meta.file_type().is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must be a regular file"));
     }
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::PermissionsExt;
-        if meta.permissions().mode() & 0o077 != 0 {
-            return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must have no group or world permission bits"));
-        }
+    use std::os::unix::fs::PermissionsExt;
+    if meta.permissions().mode() & 0o077 != 0 {
+        return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must have no group or world permission bits"));
+    }
+    Ok(file)
+}
+
+#[cfg(any(target_os = "windows", test))]
+pub(crate) fn windows_file_attrs_reject_reparse(attrs: u32) -> io::Result<()> {
+    const FILE_ATTRIBUTE_REPARSE_POINT: u32 = 0x0000_0400;
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0 {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink"));
+    }
+    Ok(())
+}
+
+#[cfg(target_os = "windows")]
+fn open_private_regular_file(path: &Path) -> io::Result<File> {
+    use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
+    let meta = file.metadata()?;
+    windows_file_attrs_reject_reparse(meta.file_attributes())?;
+    if !meta.file_type().is_file() {
+        return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must be a regular file"));
     }
     Ok(file)
 }
@@ -276,7 +334,9 @@ impl Randomness {
         let _ = fs::remove_file(&tmp);
         link_res?;
 
-        File::open(parent_dir(path)?)?.sync_all()
+        #[cfg(unix)]
+        File::open(parent_dir(path)?)?.sync_all()?;
+        Ok(())
     }
 
     /// Read the existing 32-byte state file at `path`, mix it with OS randomness (`getrandom` /
@@ -307,6 +367,7 @@ impl Randomness {
             let _ = fs::remove_file(&tmp);
             return Err(e);
         }
+        #[cfg(unix)]
         File::open(parent_dir(path)?)?.sync_all()?;
 
         Ok(Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: 0 }) })
@@ -332,6 +393,21 @@ impl Randomness {
         out[32..64].try_into().unwrap()
     }
 
+    fn ratchet_draw_64(&self, os_a: [u8; 32], os_b: [u8; 32]) -> [u8; 64] {
+        ensure_init();
+        let mut st = self.state.lock().expect("randomness state poisoned");
+        let counter = st.count;
+        st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");
+        let mut input = [0u8; 72];
+        input[..32].copy_from_slice(&os_a);
+        input[32..64].copy_from_slice(&os_b);
+        input[64..72].copy_from_slice(&counter.to_le_bytes());
+        let mut out = [0u8; 96];
+        convenience::hash_xof(Mode::Keyed(&st.keygen_key), &input).fill(&mut out);
+        st.keygen_key.copy_from_slice(&out[..32]);
+        out[32..96].try_into().unwrap()
+    }
+
     pub(crate) fn draw_with_os(&self, os_result: io::Result<[u8; 32]>) -> [u8; 32] {
         let os_bytes = os_result.expect("BLINCS: OS cryptographic randomness failed");
         self.ratchet_draw(false, os_bytes)
@@ -344,11 +420,13 @@ impl Randomness {
         self.draw_with_os(read_os_randomness())
     }
 
-    /// Draw a domain-separated 32-byte value for [`crate::Signet::generate`], mixing fresh OS
-    /// cryptographic randomness into the ratcheting `keygen_key` and returning any OS RNG error.
-    pub(crate) fn draw_for_keygen(&self) -> io::Result<[u8; 32]> {
-        let os_bytes = read_os_randomness()?;
-        Ok(self.ratchet_draw(true, os_bytes))
+    /// Draw an indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`) for
+    /// [`crate::Signet::generate`], mixing 64 fresh OS bytes into the ratcheting `keygen_key`
+    /// and returning any OS RNG error fail-closed.
+    pub(crate) fn draw_for_keygen_64(&self) -> io::Result<[u8; 64]> {
+        let os_a = read_os_randomness()?;
+        let os_b = read_os_randomness()?;
+        Ok(self.ratchet_draw_64(os_a, os_b))
     }
 
     #[cfg(test)]

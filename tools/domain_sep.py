@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Static domain-separation and key-role boundary check for BLINCS (PID = 0x62)."""
+"""Static domain-separation and key-role boundary check for BLINCS-128 (SLINCS-128[BLAKE3])."""
 
 import os
 import re
@@ -8,18 +8,13 @@ import sys
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 SRC_DIR = os.path.join(ROOT, "src")
 
-SECRET_DOMS = {"FORS_PRF", "WOTS_PRF", "KDF_SALT"}
-KV_DOMS = {"K_1", "H_SUBSET"}
-PUB_DOMS = {"K_V", "FORS_LEAF", "FORS_NODE", "H_COMMIT", "WOTS_CHAIN", "WOTS_OTK", "HT_NODE", "H_WOTS"}
-ALL_DOMS = SECRET_DOMS | KV_DOMS | PUB_DOMS
+SECRET_DOMS = {"KDF_SALT", "FORS_PRF", "WOTS_PRF", "SK_PRF"}
+PUB_DOMS = {"K_MSG", "H_MSG_FIN", "FORS_LEAF", "FORS_NODE", "FORS_QUAD", "WOTS_CHAIN", "WOTS_QUAD", "HT_NODE"}
+ALL_DOMS = SECRET_DOMS | PUB_DOMS
 
 
 def dom_role(name):
-    if name in SECRET_DOMS:
-        return "S"
-    if name in KV_DOMS:
-        return "K_V"
-    return "P"
+    return "S" if name in SECRET_DOMS else "P"
 
 
 def strip_cfg_test_items(src):
@@ -64,7 +59,7 @@ def parse_spec_domains(spec_text):
     m = re.search(r"## (?:\d+\.\s+)?Keyed BLAKE3 Counter-Tweak Domains(.*?)(?=\n## |\Z)", spec_text, re.S)
     if not m:
         return None, ["Keyed BLAKE3 Counter-Tweak Domains table not found in SPEC.md"]
-    rows = re.findall(r"^\|\s*`(S|K_V|P)`\s*\|\s*`0x([0-9A-Fa-f]+)\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
+    rows = re.findall(r"^\|\s*`(S|P)`\s*\|\s*`0x([0-9A-Fa-f]+)\s+([A-Z0-9_]+)`\s*\|", m.group(1), re.M)
     out, errs = {}, []
     for role, tag_hex, name in rows:
         tag = int(tag_hex, 16)
@@ -77,10 +72,10 @@ def parse_spec_domains(spec_text):
 def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     errors = []
 
-    # 1. Exact 1-to-1 CTX_* equality between src/params.rs and SPEC.md.
+    # 1. Exact 1-to-1 CTX_* equality between src/params.rs and SPEC.md (4 local Randomness contexts).
     ctxs = re.findall(r'const\s+CTX_([A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)";', params_src)
-    if len(ctxs) != 7:
-        errors.append(f"expected 7 CTX_* constants in src/params.rs, found {len(ctxs)}")
+    if len(ctxs) != 4:
+        errors.append(f"expected 4 CTX_* constants in src/params.rs, found {len(ctxs)}")
     rust_ctx_map, seen_vals = {}, {}
     for name, val in ctxs:
         if val in seen_vals:
@@ -93,7 +88,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     if spec_ctx_map is not None and rust_ctx_map != spec_ctx_map:
         errors.append(f"src/params.rs CTX_* map != SPEC.md table (rust={sorted(rust_ctx_map.items())}, spec={sorted(spec_ctx_map.items())})")
 
-    # 2. Exact 1-to-1 DOM_* equality between src/params.rs and SPEC.md (all 13 domains 0x1..=0xD).
+    # 2. Exact 1-to-1 DOM_* equality between src/params.rs and SPEC.md (all 12 domains 0x1..=0xC).
     doms = re.findall(r"const\s+DOM_([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9A-Fa-f]+|\d+);", params_src)
     dom_names = {n for n, _ in doms}
     if dom_names != ALL_DOMS:
@@ -101,8 +96,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     rust_dom_map = {}
     for name, raw_tag in doms:
         tag = int(raw_tag, 0)
-        if not (1 <= tag <= 0xD):
-            errors.append(f"DOM_{name} tag 0x{tag:x} outside 0x1..=0xD")
+        if not (1 <= tag <= 0xC):
+            errors.append(f"DOM_{name} tag 0x{tag:x} outside 0x1..=0xC")
         if tag in rust_dom_map:
             errors.append(f"duplicate DOM_* tag 0x{tag:x} for {name} and {rust_dom_map[tag]}")
         rust_dom_map[tag] = (name, dom_role(name))
@@ -112,7 +107,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     if spec_dom_map is not None and rust_dom_map != spec_dom_map:
         errors.append(f"src/params.rs DOM_* table != SPEC.md table (rust={rust_dom_map}, spec={spec_dom_map})")
 
-    # 3. Verify standalone #![no_std] blincs-verify defines exact non-secret DOM_* set (10 domains).
+    # 3. Verify standalone #![no_std] blincs-verify defines exact non-secret DOM_* set (8 domains).
     if verify_src is not None and spec_dom_map is not None:
         v_doms = {
             int(t, 0): (n, dom_role(n))
@@ -122,8 +117,8 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
         if v_doms != want_v:
             errors.append(f"blincs-verify DOM_* {v_doms} != expected {want_v}")
 
-    # 4. Structural key-role boundary: SecretKey never exports a raw key or HashEngine, and secret
-    # DOM_* tags (FORS_PRF, WOTS_PRF, KDF_SALT) appear ONLY inside src/params.rs.
+    # 4. Structural key-role boundary: SecretKey never exports raw key/HashEngine, and secret
+    # DOM_* tags appear ONLY inside src/params.rs.
     sec_impl = re.search(r"impl\s+SecretKey\s*\{(.*?)\n\}", params_src, re.S)
     if not sec_impl or re.search(r"\bfn\s+(?:engine|hasher)\b|->\s*(?:HashEngine|TreeHasher)\b", sec_impl.group(1)):
         errors.append("SecretKey must not expose a raw HashEngine/TreeHasher (use narrow secret-domain methods)")
@@ -138,14 +133,14 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
 
 def self_test(params_src, spec_text, shipped_sources, verify_src):
     bad_ctx = params_src.replace(
-        '"BLINCS-BLAKE3-q1e9-128-w4c72-f16a11-t4-7-7-14 secret seed"',
+        '"BLINCS 2026-12-08 randomness: next seed"',
         '"BLINCS 2026-12-08 randomness: mix"',
         1,
     )
     if not any("duplicate context string" in e for e in check_static(bad_ctx, spec_text, shipped_sources, verify_src)):
         raise RuntimeError("self-test failed: duplicate CTX diagnostic not triggered")
 
-    bad_dom = params_src.replace("DOM_KDF_SALT: u64 = 0xD;", "DOM_KDF_SALT: u64 = 0xC;", 1)
+    bad_dom = params_src.replace("DOM_SK_PRF: u64 = 0xC;", "DOM_SK_PRF: u64 = 0xB;", 1)
     if not any("duplicate DOM_* tag" in e for e in check_static(bad_dom, spec_text, shipped_sources, verify_src)):
         raise RuntimeError("self-test failed: duplicate DOM tag diagnostic not triggered")
 
@@ -170,7 +165,7 @@ def main():
         for e in errs:
             print(f"FAIL: {e}", file=sys.stderr)
         sys.exit(1)
-    print("domain_sep.py: PASS (7 CTX_* + 13 DOM_* 0x1..=0xD + blincs-verify 10-domain parity + SecretKey boundary + 3 self-tests)")
+    print("domain_sep.py: PASS (4 CTX_* + 12 DOM_* 0x1..=0xC + blincs-verify 8-domain parity + SecretKey boundary + 3 self-tests)")
 
 
 if __name__ == "__main__":

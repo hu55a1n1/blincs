@@ -14,7 +14,7 @@ const SMALL_SLICE_LIMIT: usize = 16_384;
 ///
 /// Feed raw message bytes via [`Sink::update`] (or `std::io::Write` / `std::io::copy` when the
 /// `std` feature is enabled).
-/// The underlying keyed-BLAKE3 key (`K_salt` or `K_1`) is initialized before the caller's closure
+/// The underlying keyed-BLAKE3 key (`K_salt` or `K_msg`) is initialized before the caller's closure
 /// runs and is never exposed through this type. Because `Sink<'a>` contains `&'a mut Hasher`,
 /// each invocation binds a distinct invariant lifetime, so nested callbacks cannot swap two sinks
 /// in safe Rust:
@@ -108,7 +108,7 @@ impl Write for Sink<'_> {
     }
 }
 
-/// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`, `BLINCS_SPEC.tex` §2).
+/// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`).
 pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     ensure_init();
     #[cfg(feature = "std")]
@@ -126,18 +126,17 @@ pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
 }
 
 /// Stream a raw message from `produce` under 32-byte key `key` (`H_SALT` pass 1 or `H_MSG` on verify).
-/// Returns `Ok(None)` if the sink overflowed `u64::MAX`, `Ok(Some((digest, total_bytes)))` on
-/// normal completion, or `Err(e)` if `produce` returned an error.
 #[inline(never)]
 pub(crate) fn hash_message_with<E>(key: &[u8; 32], mut produce: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<([u8; 32], u64)>, E> {
     ensure_init();
     let mut primary = convenience::Hasher::new(Mode::Keyed(key), None);
     let mut sink = Sink::new(&mut primary, None);
-    produce(&mut sink)?;
+    let res = produce(&mut sink);
     let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);
     if overflowed {
         return Ok(None);
     }
+    res?;
     Ok(Some((*primary.finalize().as_bytes(), total_bytes)))
 }
 
@@ -147,58 +146,57 @@ pub(crate) struct StreamRecheck {
     pub(crate) total_bytes: u64,
 }
 
-/// Stream pass 2 of `imprint_with`: feed each `&[u8]` chunk simultaneously into `H_MSG(k_1; M_2)`
-/// and `H_SALT(k_salt; M_2)` (zero unkeyed hashing, zero extra I/O pass) so the signer verifies
-/// `M_2 == M_1` under the secret key `k_salt` fail-closed before building an imprint.
+/// Stream pass 2 of `imprint_with`: feed each `&[u8]` chunk simultaneously into `H_MSG(K_msg; M_2)`
+/// and `H_SALT(K_salt; M_2)` (zero extra I/O pass) to reject stream mutation fail-closed.
 #[inline(never)]
 pub(crate) fn hash_message_with_recheck<E>(
-    k_1: &[u8; 32],
+    k_msg: &[u8; 32],
     k_salt: &[u8; 32],
     produce: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
 ) -> Result<Option<StreamRecheck>, E> {
     ensure_init();
-    let mut primary = convenience::Hasher::new(Mode::Keyed(k_1), None);
+    let mut primary = convenience::Hasher::new(Mode::Keyed(k_msg), None);
     let mut recheck = convenience::Hasher::new(Mode::Keyed(k_salt), None);
     let mut sink = Sink::new(&mut primary, Some(&mut recheck));
-    produce(&mut sink)?;
+    let res = produce(&mut sink);
     let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);
     if overflowed {
         return Ok(None);
     }
+    res?;
     let digest = *primary.finalize().as_bytes();
     let recheck_salt = *recheck.finalize().as_bytes();
     Ok(Some(StreamRecheck { digest, recheck_salt, total_bytes }))
 }
 
-/// Derive `(R, mu)` for an in-memory message slice (shared by `Signet` and `CompactSignet`).
-pub(crate) fn derive_r_mu_from_slice(sk: &SecretKey, pk: &PublicKey, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32]) {
-    let vk = pk.vk_bytes();
-    let k_salt = sk.derive_k_salt(&vk, opt_rand);
+/// Derive `(R, X)` for an in-memory message slice via three-call `H_MSG` (`0x1`, raw, `0x2`).
+pub(crate) fn derive_r_x_from_slice(sk: &SecretKey, pk: &PublicKey, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32]) {
+    let k_salt = sk.derive_k_salt(opt_rand);
     let r = hash_message_slice(&k_salt, message);
-    let k_1 = pk.derive_k1(&r);
-    let mu = hash_message_slice(&k_1, message);
-    (r, mu)
+    let k_msg = pk.derive_k_msg(&r);
+    let d_msg = hash_message_slice(&k_msg, message);
+    let x = pk.finalize_h_msg(&d_msg);
+    (r, x)
 }
 
-/// Derive `(R, mu)` for a streamed message in two passes with fail-closed pass-2 `H_SALT` recheck
-/// (shared by `Signet::imprint_with` and `CompactSignet::imprint_with_into`).
-pub(crate) fn derive_r_mu_from_stream<E>(
+/// Derive `(R, X)` for a streamed message in two passes with fail-closed pass-2 `H_SALT` recheck.
+pub(crate) fn derive_r_x_from_stream<E>(
     sk: &SecretKey,
     pk: &PublicKey,
     opt_rand: &[u8; 32],
     feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
 ) -> Result<([u8; 32], [u8; 32]), ImprintError<E>> {
-    let vk = pk.vk_bytes();
-    let k_salt = sk.derive_k_salt(&vk, opt_rand);
+    let k_salt = sk.derive_k_salt(opt_rand);
     let Some((r, len1)) = hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)? else {
         return Err(ImprintError::StreamTooLong);
     };
-    let k_1 = pk.derive_k1(&r);
-    let Some(recheck) = hash_message_with_recheck(&k_1, &k_salt, &feed).map_err(ImprintError::Producer)? else {
+    let k_msg = pk.derive_k_msg(&r);
+    let Some(recheck) = hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(ImprintError::Producer)? else {
         return Err(ImprintError::StreamTooLong);
     };
     if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
         return Err(ImprintError::StreamChanged);
     }
-    Ok((r, recheck.digest))
+    let x = pk.finalize_h_msg(&recheck.digest);
+    Ok((r, x))
 }
