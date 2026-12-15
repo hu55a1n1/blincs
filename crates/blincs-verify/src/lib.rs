@@ -180,7 +180,7 @@ impl SignetId {
 
     /// Single-pass forward-streaming verification consuming the `6,656 B` signature strictly
     /// monotonically from byte `0` to `6,656` via `read_exact` (zero full-signature buffer).
-    ///
+    /// It does not probe for EOF. If the input must contain only one signature, check for trailing bytes yourself.
     /// `hash_message_with_kmsg` receives the 32-byte key `K_msg = 0x1(P, R)` (derived after reading
     /// the first 32 bytes `R`) and returns `D_msg = BLAKE3_keyed(K_msg, M)`.
     pub fn verify_streaming<E>(

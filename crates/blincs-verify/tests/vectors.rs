@@ -114,6 +114,10 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
         assert!(<&[u8; IMPRINT_LEN]>::try_from(sig_over.as_slice()).is_err());
         total_neg += 1;
 
+        // A stream can hold several frames. The first verification must leave
+        // the next byte unread rather than probing for EOF.
+        assert_eq!(verify_stream(&id, &msg, &sig_over), Ok(IMPRINT_LEN), "KAT {i} read past the signature frame");
+
         // 2. Single-bit flips across all 22 normative wire offsets
         for &off in &neg_offsets {
             let mut bad = sig;

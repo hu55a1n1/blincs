@@ -191,6 +191,14 @@ CONTROLS = [
         "verify_batch_matches_single_verify_across_sizes_and_tamper",
         [],
     ),
+    (
+        "streaming verification leaves the next frame unread",
+        "crates/blincs-verify/src/lib.rs",
+        "        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
+        "        let _ = read_exact(&mut [0u8; 1]);\n        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
+        "canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives",
+        ["-p", "blincs-verify"],
+    ),
 ]
 
 
@@ -226,7 +234,7 @@ def run_control(tmp_root, target_dir, idx, desc, rel_path, old, new, test_name, 
 
 def main():
     ap = argparse.ArgumentParser(description=__doc__)
-    ap.add_argument("--only", type=int, help="Run a single 1-based control index")
+    ap.add_argument("--only", type=int, choices=range(1, len(CONTROLS) + 1), help="Run a single 1-based control index")
     args = ap.parse_args()
 
     with tempfile.TemporaryDirectory(prefix="blincs_controls_") as td:

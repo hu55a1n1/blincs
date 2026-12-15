@@ -6,6 +6,7 @@
 #     sh tools/ci-tools.sh nextest [cargo-deny] [cargo-vet]
 set -eu
 DEST=${DEST:-"${CARGO_HOME:-$HOME/.cargo}/bin"}
+python=python3
 SCRIPT_DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 REPO_ROOT=$(CDPATH= cd -- "$SCRIPT_DIR/.." && pwd)
 if [ "$#" -eq 0 ]; then
@@ -28,7 +29,7 @@ verify_sha256() {
 verify_blake3() {
   expected=$1
   file=$2
-  actual=$(python3 -c 'import sys; sys.path.insert(0, sys.argv[1]); import blake3; print(blake3.hash(open(sys.argv[2], "rb").read()).hex())' "$REPO_ROOT/reference" "$file")
+  actual=$("$python" -c 'import sys; sys.path.insert(0, sys.argv[1]); import blake3; sys.stdout.write(blake3.hash(open(sys.argv[2], "rb").read()).hex())' "$REPO_ROOT/reference" "$file")
   if [ "$actual" != "$expected" ]; then
     echo "ci-tools: BLAKE3 mismatch for $file: expected $expected, got $actual" >&2
     exit 1
@@ -37,6 +38,7 @@ verify_blake3() {
 
 install_nextest() {
   ver=0.9.152
+  bin=cargo-nextest
   case "$(uname -sm)" in
     "Linux x86_64")
       target=x86_64-unknown-linux-gnu
@@ -53,6 +55,15 @@ install_nextest() {
       sha=2fadf57df4243e691f088ee3bff4f4ab9af16da0c95a1db84b5cb1685e098a76
       b3=5a6fafdb3f1e4c18116a600ea264eaae7a615a0723fb9dc9756ff06ceab8cdf0
       ;;
+    MINGW64_NT*" x86_64"|MSYS_NT*" x86_64")
+      target=x86_64-pc-windows-msvc
+      sha=0384fc89a5a547d4fd5e183fcc101d31dba2837feafd8e64d5ea003a0ddb1941
+      b3=d1011c49bddf6660f67da7f69199b0b90da7f6657d603e4fe5b353f62bef0f0a
+      bin=cargo-nextest.exe
+      python=python
+      # Rustup exports a Windows CARGO_HOME; Git Bash tar -C needs a POSIX path.
+      DEST=$(cygpath -u "$DEST")
+      ;;
     *) echo "ci-tools: no cargo-nextest binary named for $(uname -sm)" >&2; exit 1 ;;
   esac
   archive="$tmp/cargo-nextest.tar.gz"
@@ -61,8 +72,8 @@ install_nextest() {
   verify_sha256 "$sha" "$archive"
   verify_blake3 "$b3" "$archive"
   mkdir -p "$DEST"
-  tar -xzf "$archive" -C "$DEST" cargo-nextest
-  "$DEST/cargo-nextest" --version
+  tar -xzf "$archive" -C "$DEST" "$bin"
+  "$DEST/$bin" --version
 }
 
 install_cargo_deny() {

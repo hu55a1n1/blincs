@@ -18,7 +18,7 @@ src/
   one_time.rs           3-layer [8,8,14] hypertree, 512 KiB host TopCache (h=0..=14), ping-pong verify_core
   compact.rs            Zero-allocation #![no_std] CompactSignet (4 KiB Flash cache h=7..=14)
   randomness.rs         Atomic 32-byte state file (create, initialize), OS CSPRNG FFI, and fast-key-erasure ratcheting opt_rand
-  test.rs               Domain separation, host/compact KAT parity, tamper, streaming and stack tests
+  test.rs               Domain separation, host/compact KAT parity, tamper, streaming and low-stack path equivalence
 crates/
   blincs-verify/        Standalone #![no_std], #![forbid(unsafe_code)], zero-alloc, zero-table verifier (slice + streaming)
 tests/
@@ -28,7 +28,6 @@ reference/
   blincs.py             Python oracle for 14 domain, 5 chunk, 1 WOTS-MT and 3 end-to-end vectors plus 87 negatives
 test_vectors/           Checked-in canonical 6,656-byte BLINCS (SLINCS-128[BLAKE3]) KAT vectors (SHA-256 + BLAKE3 recorded)
 tools/
-  require_nextest.rs    Sentinel test failing plain `cargo test`
   cargo_lock_hashsets.py BLAKE3 + SHA-256 hashset verification over Cargo.lock
   controls.py           Handcrafted planted-fault positive controls (executed inside a disposable copy)
   domain_sep.py         Static SPEC-table & key-role boundary check (12 DOM_* 0x1..=0xC)

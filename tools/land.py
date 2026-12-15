@@ -95,7 +95,7 @@ def main():
             # `--workspace` at the root excludes bench/ and its independent lockfile.
             run("benchmark build check", ["cargo", "check", "--locked", "--manifest-path", "bench/Cargo.toml"])
         else:
-            skipped.append(f"locked-fetch (patched blake3-servil-core -> {args.blake3_path})")
+            skipped.append(f"locked-fetch and benchmark build (patched blake3-servil-core -> {args.blake3_path})")
         run("rustfmt", ["cargo", "fmt", "--all", "--", "--check"])
         run("clippy", ["cargo", "clippy", "--workspace", "--all-targets", *patch_args, "--", "-D", "warnings"])
         run("clippy (glitch-hardening)", ["cargo", "clippy", "--workspace", "--all-targets", "--features", "glitch-hardening", *patch_args, "--", "-D", "warnings"])
