@@ -3,7 +3,7 @@ use blake3_servil_core::{Hash, initialize};
 #[cfg(feature = "std")]
 use blake3_servil_core::{Mode, convenience};
 
-/// Normative suite identifier for next-generation `BLINCS-128` (`SLINCS-128[BLAKE3]`,
+/// Normative suite identifier for BLINCS (`SLINCS-128[BLAKE3]`,
 /// rev `2026-12-10-r2`: `q = 10^9`, `U = 10^{15}` -> `133.05 b` FORS occupancy, `64 B`
 /// indivisible keypair seed `sk_seed || P`, `48 B` verifying key `P || root`, `6,656 B`
 /// single-pass streaming signature, `d = 3 [8, 8, 14]`, `H = 30`, table-free `WOTS-MT`
@@ -87,7 +87,7 @@ pub(crate) const WIRE_L1_WOTS_OFF: usize = WIRE_L0_AUTH_OFF + H_L0 * N;
 pub(crate) const WIRE_L1_AUTH_OFF: usize = WIRE_L1_WOTS_OFF + WOTS_LAYER_LEN;
 pub(crate) const WIRE_L2_WOTS_OFF: usize = WIRE_L1_AUTH_OFF + H_L1 * N;
 pub(crate) const WIRE_L2_AUTH_OFF: usize = WIRE_L2_WOTS_OFF + WOTS_LAYER_LEN;
-/// Byte length of a `BLINCS-128` (`SLINCS-128[BLAKE3]`) [`crate::Imprint`] (`6,656` bytes).
+/// Byte length of a BLINCS (`SLINCS-128[BLAKE3]`) [`crate::Imprint`] (`6,656` bytes).
 pub const IMPRINT_LEN: usize = WIRE_L2_AUTH_OFF + H_L2 * N;
 
 // 12 disjoint 4-bit counter-tweak domains in bits [57:54] (bits [63:58] = 0 -> 2^54 <= t < 2^58,

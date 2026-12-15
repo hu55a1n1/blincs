@@ -1,4 +1,4 @@
-//! Internal `BLINCS-128` (`SLINCS-128[BLAKE3]`) hashing engine wrapping `blake3-servil-core`'s
+//! Internal BLINCS (`SLINCS-128[BLAKE3]`) hashing engine wrapping `blake3-servil-core`'s
 //! Z3-proved 64-bit counter-tweak single-block primitives behind one narrow boundary.
 
 use crate::params::{N, WOTS_STEPS};
@@ -19,7 +19,7 @@ pub(crate) enum Dispatch {
     OnCore,
 }
 
-/// Prepared keyed hashing engine for all 12 structured `BLINCS-128` counter-tweak domains (`0x1..0xC`).
+/// Prepared keyed hashing engine for all 12 structured BLINCS counter-tweak domains (`0x1..=0xC`).
 pub(crate) struct HashEngine {
     hasher: TreeHasher,
 }

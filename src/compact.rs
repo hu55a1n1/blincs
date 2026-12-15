@@ -19,7 +19,7 @@ use crate::{ImprintError, SignetId, Sink};
 /// (`256` slots = `4,096` bytes; slot `1` is `root`, slot `0` is unused).
 pub const TOP_CACHE_SLOTS: usize = COMPACT_CACHE_SLOTS;
 
-/// Zero-allocation `#![no_std]` `BLINCS-128` (`SLINCS-128[BLAKE3]`) signing key.
+/// Zero-allocation `#![no_std]` BLINCS (`SLINCS-128[BLAKE3]`) signing key.
 ///
 /// Key generation streams all `16,384` top-layer leaves through a 14-node (`224 B`) Merkle stack,
 /// optionally writing the `255` upper internal nodes (`h = 7..=14`, `4 KiB`) to external Flash
@@ -109,7 +109,7 @@ impl CompactSignet {
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)` pair
     /// without recomputing layer 2. Panics if `id[0..32] != keypair_seed[32..64]` (use
-    /// [`CompactSignet::try_from_seed_and_id`] for fallible construction from untrusted storage);
+    /// [`CompactSignet::try_from_seed_and_id`] to return an error on that prefix mismatch);
     /// any root mismatch fails closed on cache C1/C2/C3 and pre-release `verify_core`.
     pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Self {
         Self::try_from_seed_and_id(seed, id).expect("CompactSignet: PK[0..32) != keypair_seed[32..64)")

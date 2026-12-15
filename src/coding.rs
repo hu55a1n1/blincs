@@ -1,5 +1,5 @@
 //! Table-free `WOTS-MT` Combinatorial Number System (CNS) unranking (`0 B` ROM) and
-//! little-endian `H_MSG_FIN` selector parsing for `BLINCS-128` (`SLINCS-128[BLAKE3]`).
+//! little-endian `H_MSG_FIN` selector parsing for BLINCS (`SLINCS-128[BLAKE3]`).
 
 use crate::params::{FORS_A, FORS_K, FORS_MASK, HYPER_MASK, N, WOTS_LEN};
 

@@ -100,7 +100,7 @@ pub struct InvalidImprint;
 
 impl fmt::Display for InvalidImprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS-128 imprint")
+        f.write_str("invalid BLINCS imprint")
     }
 }
 
@@ -118,7 +118,7 @@ pub enum StreamVerifyError<E> {
 impl<E: fmt::Display> fmt::Display for StreamVerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
+            Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
             Self::Reader(e) => write!(f, "signature reader failed: {e}"),
         }
     }
@@ -133,7 +133,7 @@ impl<E: Error + 'static> Error for StreamVerifyError<E> {
     }
 }
 
-/// 48-byte `BLINCS-128` (`SLINCS-128[BLAKE3]`) verifying key (`PK = P(32) || root(16)`).
+/// 48-byte BLINCS (`SLINCS-128[BLAKE3]`) verifying key (`PK = P(32) || root(16)`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],

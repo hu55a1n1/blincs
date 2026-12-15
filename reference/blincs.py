@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-BLINCS-128 (SLINCS-128[BLAKE3], Next-Gen Clean-Slate Spec) Reference Implementation & Verifier
+BLINCS (SLINCS-128[BLAKE3], rev 2026-12-10-r2) Reference Implementation & Verifier
 Parameters:
   - Keypair seed: 64 B indivisible (SK_seed [32 B] || P [32 B])
   - Verifying key: 48 B (P [32 B] || root [16 B])

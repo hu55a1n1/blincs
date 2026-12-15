@@ -1,4 +1,4 @@
-//! `BLINCS-128` (`SLINCS-128[BLAKE3]`, `rev 2026-12-10-r2`) benchmark using bench-hashes' `clocks` crate: wall time and
+//! BLINCS (`SLINCS-128[BLAKE3]`, `rev 2026-12-10-r2`) benchmark using bench-hashes' `clocks` crate: wall time and
 //! core cycles together, with background-load detection (`clocks::load`).
 //! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 

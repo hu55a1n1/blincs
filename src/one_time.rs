@@ -1,6 +1,6 @@
 //! Table-free `WOTS-MT` (`w = 5, L = 64, S = 89`, hardcoded 4-ary `QuadFold64`), 3-layer
 //! `[8, 8, 14]` hypertree with `512 KiB` cached top layer (`h = 0..=14`), single-pass `6,656 B`
-//! wire packing, and zero-copy 4-wave ping-pong verification for `BLINCS-128` (`SLINCS-128[BLAKE3]`).
+//! wire packing, and zero-copy 4-wave ping-pong verification for BLINCS (`SLINCS-128[BLAKE3]`).
 
 #[cfg(feature = "std")]
 use crate::InvalidImprint;
@@ -472,7 +472,7 @@ pub(crate) fn pack_merkle_pair(dst: &mut [u8; 32], cur: &[u8; N], sib: &[u8; N],
     dst[off_sib..off_sib + N].copy_from_slice(sib);
 }
 
-/// Core single-pass verification of a `6,656 B` `BLINCS-128` (`SLINCS-128[BLAKE3]`) signature
+/// Core single-pass verification of a `6,656 B` BLINCS (`SLINCS-128[BLAKE3]`) signature
 /// given prepared `pub_eng` (keyed by `P`), `expected_root = PK[32..48]`, and `X = H_MSG_FIN`.
 /// Executes exactly `557` compressions (`560` including `K_MSG`, `H_MSG`, `H_MSG_FIN`).
 pub(crate) fn verify_core(pub_eng: &HashEngine, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Planted-fault positive controls for BLINCS-128 (SLINCS-128[BLAKE3]).
+"""Planted-fault positive controls for BLINCS (SLINCS-128[BLAKE3]).
 
 Runs all mutations inside a disposable temporary copy (sharing target/ for speed),
 so the main repository checkout is never modified even if interrupted.

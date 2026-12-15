@@ -11,7 +11,7 @@ use std::time::Instant;
 pub(crate) const SEED_FILE_LEN: usize = 32;
 
 /// Fill 32 bytes from the OS cryptographic randomness source (`getrandom(2)` on Linux,
-/// `getentropy(2)` on macOS). Fails closed on any error or incomplete fill.
+/// `getentropy(2)` on macOS, `BCryptGenRandom` on Windows). Fails on any error or incomplete fill.
 #[allow(unsafe_code)]
 pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
     let mut bytes = [0u8; 32];
@@ -316,12 +316,12 @@ impl fmt::Debug for Randomness {
 }
 
 impl Randomness {
-    /// Create a new private 32-byte randomness state file at `path` (`0600` on Unix) durably.
+    /// Create a new 32-byte randomness state file at `path` (`0600` on Unix, inherited ACLs on Windows).
     ///
     /// Store state files inside a private, non-world-writable directory owned by the signer user.
     /// Fails with `AlreadyExists` if `path` already exists, never overwriting an existing state
     /// file or unrelated path. Stages the complete 32-byte file, syncs it, publishes atomically
-    /// via no-replace `hard_link`, removes the staging link, and syncs the parent directory.
+    /// via no-replace `hard_link`, removes the staging link, and on Unix syncs the parent directory.
     pub fn create(path: impl AsRef<Path>) -> io::Result<()> {
         ensure_init();
         let path = path.as_ref();
@@ -339,18 +339,18 @@ impl Randomness {
         Ok(())
     }
 
-    /// Read the existing 32-byte state file at `path`, mix it with OS randomness (`getrandom` /
-    /// `getentropy`), the process ID, and the monotonic clock, durably and atomically rotate
-    /// `path` to a fresh 32-byte successor via synced sibling temp file + `rename` + parent
-    /// directory `sync_all` (no locks, last-writer-wins under concurrent startups), and return the
-    /// in-memory generator.
+    /// Read the existing 32-byte state file at `path` and mix it with OS randomness,
+    /// the process ID and the monotonic clock. Rotate `path` to a fresh 32-byte
+    /// successor by syncing a sibling temporary file and renaming it into place.
+    /// Concurrent startups use no locks: the last writer wins. On Unix the parent
+    /// directory is also synced after the rename.
     ///
-    /// Store state files inside a private, non-world-writable directory owned by the signer user.
-    /// Rejects missing paths, symlinks (`O_NOFOLLOW`), non-regular files, files with group/world
-    /// permission bits (`mode & 0o077 != 0` on Unix), and files whose length is not exactly 32
-    /// bytes. Because the temp file is synced before `rename` and the parent directory is synced
-    /// afterward, power loss preserves either the complete prior 32-byte seed or the complete new
-    /// 32-byte seed (never a zero-length truncated file).
+    /// Store state files in a private directory owned by the signer user. Only a
+    /// regular file of exactly 32 bytes is accepted. Unix rejects symlinks at the
+    /// file path (`O_NOFOLLOW`) and group or world permissions. Windows rejects
+    /// reparse points at the file path. The caller must ensure the Windows directory
+    /// grants private access to new files via inherited ACLs; these are not checked.
+    /// No parent-directory sync or power-loss guarantee is provided on Windows.
     pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {
         ensure_init();
         let path = path.as_ref();

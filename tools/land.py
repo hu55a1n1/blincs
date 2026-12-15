@@ -7,6 +7,7 @@ Runs every check required before pushing or merging:
   - BLINCS (SLINCS-128[BLAKE3]) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + 87 negative cases)
   - static domain separation + SPEC.md table & SecretKey boundary check (tools/domain_sep.py)
   - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
+  - cargo check --locked for the separate bench workspace (no timing)
   - cargo fmt --all -- --check
   - cargo clippy --workspace --all-targets -- -D warnings + no_std + glitch-hardening
   - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps + no_std
@@ -91,6 +92,8 @@ def main():
         if not args.blake3_path:
             run("cargo fetch", ["cargo", "fetch", "--locked"])
             run("Cargo.lock hashsets (BLAKE3 + SHA-256)", [sys.executable, "tools/cargo_lock_hashsets.py"])
+            # `--workspace` at the root excludes bench/ and its independent lockfile.
+            run("benchmark build check", ["cargo", "check", "--locked", "--manifest-path", "bench/Cargo.toml"])
         else:
             skipped.append(f"locked-fetch (patched blake3-servil-core -> {args.blake3_path})")
         run("rustfmt", ["cargo", "fmt", "--all", "--", "--check"])

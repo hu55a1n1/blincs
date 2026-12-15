@@ -1,4 +1,17 @@
 use blincs::{IMPRINT_LEN, InvalidImprint, Randomness, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, Signet};
+use std::io;
+
+#[test]
+fn invalid_imprint_has_one_diagnostic_across_verifiers() {
+    for message in [
+        InvalidImprint.to_string(),
+        blincs::VerifyError::<io::Error>::InvalidImprint.to_string(),
+        blincs_verify::InvalidImprint.to_string(),
+        blincs_verify::StreamVerifyError::<io::Error>::InvalidImprint.to_string(),
+    ] {
+        assert_eq!(message, "invalid BLINCS imprint");
+    }
+}
 
 #[test]
 fn public_api_roundtrip_and_cross_crate_verify() {

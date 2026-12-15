@@ -98,7 +98,7 @@ pub struct InvalidImprint;
 
 impl fmt::Display for InvalidImprint {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS-128 imprint")
+        f.write_str("invalid BLINCS imprint")
     }
 }
 
@@ -118,7 +118,7 @@ pub enum VerifyError<E> {
 impl<E: fmt::Display> fmt::Display for VerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => f.write_str("invalid BLINCS-128 imprint"),
+            Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
             Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
             Self::Producer(e) => write!(f, "message producer failed: {e}"),
         }
@@ -164,7 +164,7 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     }
 }
 
-/// A 6,656-byte `BLINCS-128` (`SLINCS-128[BLAKE3]`) stateless signature.
+/// A 6,656-byte BLINCS (`SLINCS-128[BLAKE3]`) stateless signature.
 #[derive(Clone, PartialEq, Eq)]
 pub struct Imprint([u8; IMPRINT_LEN]);
 
@@ -205,7 +205,7 @@ impl fmt::Debug for Imprint {
     }
 }
 
-/// A 48-byte `BLINCS-128` (`SLINCS-128[BLAKE3]`) verifying key (`PK = P(32) || root(16)`).
+/// A 48-byte BLINCS (`SLINCS-128[BLAKE3]`) verifying key (`PK = P(32) || root(16)`).
 #[derive(Clone, Copy)]
 pub struct SignetId {
     bytes: [u8; SIGNET_ID_LEN],
@@ -346,7 +346,7 @@ impl fmt::Debug for SignetId {
     }
 }
 
-/// Host `BLINCS-128` (`SLINCS-128[BLAKE3]`) signing key holding the indivisible 64-byte keypair
+/// Host BLINCS (`SLINCS-128[BLAKE3]`) signing key holding the indivisible 64-byte keypair
 /// seed `(sk_seed || P)` and `512 KiB` cached top-layer Merkle tree (`h = 0..=14`).
 #[cfg(feature = "std")]
 #[derive(Clone)]

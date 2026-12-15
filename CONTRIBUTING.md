@@ -18,14 +18,14 @@ src/
   one_time.rs           3-layer [8,8,14] hypertree, 512 KiB host TopCache (h=0..=14), ping-pong verify_core
   compact.rs            Zero-allocation #![no_std] CompactSignet (4 KiB Flash cache h=7..=14)
   randomness.rs         Atomic 32-byte state file (create, initialize), OS CSPRNG FFI, and fast-key-erasure ratcheting opt_rand
-  test.rs               Unit tests, 12 domain KATs, 5 chunk KATs, 3 E2E KATs, 87 negative conformance checks, streaming & stack tests
+  test.rs               Domain separation, host/compact KAT parity, tamper, streaming and stack tests
 crates/
   blincs-verify/        Standalone #![no_std], #![forbid(unsafe_code)], zero-alloc, zero-table verifier (slice + streaming)
 tests/
   integration.rs        Public API tests and cross-crate blincs / blincs-verify verification
 reference/
   blake3.py             From-spec pure-Python BLAKE3 (35 official test vectors including 64 B / 128 B XOF)
-  blincs.py             Independent pure-Python reference oracle (standard BLAKE3 keyed XOF at seek 64*t)
+  blincs.py             Python oracle for 14 domain, 5 chunk, 1 WOTS-MT and 3 end-to-end vectors plus 87 negatives
 test_vectors/           Checked-in canonical 6,656-byte BLINCS (SLINCS-128[BLAKE3]) KAT vectors (SHA-256 + BLAKE3 recorded)
 tools/
   require_nextest.rs    Sentinel test failing plain `cargo test`
@@ -46,11 +46,11 @@ audits/                 Unedited cross-family review reports
 - **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks via [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer (or PR-body line) when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
 - **Terminology:** the algorithm is **BLINCS** (`SLINCS-128[BLAKE3]`, rev `2026-12-10-r2`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`Signet`** / **`CompactSignet`** (signing key), **`SignetId`** (48-byte verifying key `P || root`), **`Imprint`** (6,656-byte signature), **`Sink`**, and **`Randomness`**.
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
-- **Measurement:** time changes with `bench/` or [`devonjonte/bench-sigs`](https://github.com/devonjonte/bench-sigs) (`clocks`: wall time, core cycles, clock speed, empirical p99 Sign, and background load together) on quiet dedicated hardware.
+- **Measurement:** time changes with `bench/` or [`bench-sigs`](https://github.com/servil-software-factory/bench-sigs) (`clocks`: wall time, core cycles, clock speed, empirical p99 Sign, and background load together) on quiet dedicated hardware.
 
 ## Gates before landing a commit
 
-Install [`cargo-nextest`](https://nexte.st), then run:
+The landing gate also checks the separate `bench/` workspace with `cargo check --locked --manifest-path bench/Cargo.toml` (no measurements). When updating the core dependency, refresh both lockfiles. Install [`cargo-nextest`](https://nexte.st), then run:
 
 ```sh
 python3 tools/land.py
