@@ -14,7 +14,7 @@
 //!   compressions with cached `sk_prf` (`240,832` without `sk_prf` caching), plus `+14` C3 path
 //!   validation and `+557` mandatory pre-release `verify_core` (`241,402` end-to-end default host
 //!   signing compressions, excluding RNG and optional `glitch-hardening`).
-//! - **Signing budget:** budgeted for `10^9` signatures per key (`133.05` bits FORS occupancy at
+//! - **Signing budget:** budgeted for `10^9` signatures per key (`133.21` bits FORS occupancy at
 //!   `U = 10^{15}` keys, `143.45` bits single-user; graceful degradation to `69.65` bits at `100x`
 //!   overrun `10^{11}` signatures across `10^{15}` keys).
 //! - **Threading & memory:** `Signet` and `Randomness` are `Send + Sync` and execute strictly on
