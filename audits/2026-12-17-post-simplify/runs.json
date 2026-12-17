@@ -1,0 +1,145 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "2026-12-17-post-simplify",
+  "candidate_commit": "a8e4ac421c7611b7816747439b03ca69f9bbb8dd",
+  "candidate_bolt_id": "5d720446b9f951e773b6eda95bef82da751fe449f2625312ea9f2d807dabab18",
+  "preregistration_commit": "ad658aeca62211b5f6d201f053d91fda23783018",
+  "preregistration_bolt_id": "6b574917c81c220ef21b34ad59230302f505a9926fd987f29f98e939b050ed37",
+  "wayback_preregistration_url": "https://web.archive.org/web/20261217042709/https://github.com/servil-software-factory/blincs/blob/ad658aeca62211b5f6d201f053d91fda23783018/audits/2026-12-17-post-simplify/PREREGISTRATION.md",
+  "wayback_prompts_url": "https://web.archive.org/web/20261217042730/https://github.com/servil-software-factory/blincs/blob/ad658aeca62211b5f6d201f053d91fda23783018/audits/2026-12-17-post-simplify/prompts.json",
+  "remediation_commit": "d52831a87894cbe2135f1625292d88e5ea2e71cb",
+  "totals": {
+    "runs": 6,
+    "finish_stop": 6,
+    "sum_elapsed_seconds": 1934.63,
+    "prompt_tokens": 216762,
+    "completion_tokens": 198632,
+    "reasoning_tokens": 181090,
+    "cost_usd": 7.252512
+  },
+  "runs": [
+    {
+      "model": "openai/gpt-6.3-astra",
+      "partition": "p1-verifier-and-protocol-core",
+      "attempt": 1,
+      "prompt_sha256": "d0b17168f0a912769871b0f54918fe883ecbe4439ae2e4356e668901de71ecb5",
+      "raw_file": "raw/openai_gpt-6.3-astra--p1-verifier-and-protocol-core.raw.md",
+      "raw_bytes": 4085,
+      "raw_sha256": "c421d5ead088ea81a5f7370d850384e2eebd622e9a4ee97f1f6ddfdca09792cc",
+      "raw_blake3": "e9142f08669651c8f65f4a474837e413dcecb1fdeaffac8733be849bfbf35cc4",
+      "finish_reason": "stop",
+      "max_tokens_sent": 128000,
+      "reasoning_sent": {
+        "effort": "high"
+      },
+      "elapsed_seconds": 21.05,
+      "prompt_tokens": 28221,
+      "completion_tokens": 1061,
+      "reasoning_tokens": 133,
+      "cost_usd": 0.3246
+    },
+    {
+      "model": "openai/gpt-6.3-astra",
+      "partition": "p2-signers-randomness-and-controls",
+      "attempt": 1,
+      "prompt_sha256": "5e54135c251b6c18385fafe96380a7464a69a0d59c30cbbd1f2b709e0e5cac9d",
+      "raw_file": "raw/openai_gpt-6.3-astra--p2-signers-randomness-and-controls.raw.md",
+      "raw_bytes": 8602,
+      "raw_sha256": "7c805b597bc698f9692dc83ee0e10b309245c87d257e0e736ea441e22e8964b3",
+      "raw_blake3": "4743613f2eb7cd4f3014fe44f1245edaf6f5c179a3b69a5d1000c637a78b430c",
+      "finish_reason": "stop",
+      "max_tokens_sent": 128000,
+      "reasoning_sent": {
+        "effort": "high"
+      },
+      "elapsed_seconds": 50.19,
+      "prompt_tokens": 29021,
+      "completion_tokens": 2625,
+      "reasoning_tokens": 666,
+      "cost_usd": 0.3952
+    },
+    {
+      "model": "google/gemini-4-neon",
+      "partition": "p1-verifier-and-protocol-core",
+      "attempt": 1,
+      "prompt_sha256": "d0b17168f0a912769871b0f54918fe883ecbe4439ae2e4356e668901de71ecb5",
+      "raw_file": "raw/google_gemini-4-neon--p1-verifier-and-protocol-core.raw.md",
+      "raw_bytes": 4344,
+      "raw_sha256": "c4d8c7dce9dddcd4e53656199d52356cd600cf0a5e5e7199bf6e446063070d54",
+      "raw_blake3": "92cf62c88be04c0ba57a1c705120ca9e8b387444fcadc4104c2699c470db1aa8",
+      "finish_reason": "stop",
+      "max_tokens_sent": 256000,
+      "reasoning_sent": {
+        "effort": "high"
+      },
+      "elapsed_seconds": 354.23,
+      "prompt_tokens": 33862,
+      "completion_tokens": 39062,
+      "reasoning_tokens": 37535,
+      "cost_usd": 0.6875
+    },
+    {
+      "model": "google/gemini-4-neon",
+      "partition": "p2-signers-randomness-and-controls",
+      "attempt": 1,
+      "prompt_sha256": "5e54135c251b6c18385fafe96380a7464a69a0d59c30cbbd1f2b709e0e5cac9d",
+      "raw_file": "raw/google_gemini-4-neon--p2-signers-randomness-and-controls.raw.md",
+      "raw_bytes": 11121,
+      "raw_sha256": "86936002fd00710b9a237659f66533ae7aec45de035440cae4a3da90d7c9a89d",
+      "raw_blake3": "b0f6b286299a59d0bd73629cc20745e6a06bcac34a768f04c210ad60d80ba744",
+      "finish_reason": "stop",
+      "max_tokens_sent": 256000,
+      "reasoning_sent": {
+        "effort": "high"
+      },
+      "elapsed_seconds": 446.2,
+      "prompt_tokens": 34556,
+      "completion_tokens": 48904,
+      "reasoning_tokens": 45360,
+      "cost_usd": 0.8372
+    },
+    {
+      "model": "anthropic/claude-fable-5.2",
+      "partition": "p1-verifier-and-protocol-core",
+      "attempt": 1,
+      "prompt_sha256": "d0b17168f0a912769871b0f54918fe883ecbe4439ae2e4356e668901de71ecb5",
+      "raw_file": "raw/anthropic_claude-fable-5.2--p1-verifier-and-protocol-core.raw.md",
+      "raw_bytes": 9132,
+      "raw_sha256": "c81488e1a2b0187e832278825a7275b6b9a6a82fe6a4964bc7080f0c3fb24e04",
+      "raw_blake3": "e78cffd87d0b64423a848f7fd266a99f2e3ec246af1573a2103a9cd0c8104f36",
+      "finish_reason": "stop",
+      "max_tokens_sent": 128000,
+      "reasoning_sent": {
+        "max_tokens": 64000
+      },
+      "elapsed_seconds": 484.28,
+      "prompt_tokens": 43848,
+      "completion_tokens": 49563,
+      "reasoning_tokens": 45673,
+      "cost_usd": 2.3333
+    },
+    {
+      "model": "anthropic/claude-fable-5.2",
+      "partition": "p2-signers-randomness-and-controls",
+      "attempt": 1,
+      "prompt_sha256": "5e54135c251b6c18385fafe96380a7464a69a0d59c30cbbd1f2b709e0e5cac9d",
+      "raw_file": "raw/anthropic_claude-fable-5.2--p2-signers-randomness-and-controls.raw.md",
+      "raw_sha256": "af8a3e9b080d79a4d9dff13180f9caf77ef986a99f75b899f34aa1e7899c99f2",
+      "raw_blake3": "42ee7db6fa5f4b529925315c4d57a7dc0b39f609398d4f4ce9af5d1f19be8cd5",
+      "response_id": "gen-1797483643-sQCTjVTgrxPzYBxr8RF0",
+      "finish_reason": "stop",
+      "max_tokens_sent": 128000,
+      "reasoning_sent": {
+        "max_tokens": 64000
+      },
+      "started_utc": "2026-12-17T05:00:43Z",
+      "finished_utc": "2026-12-17T05:10:22Z",
+      "elapsed_seconds": 578.68,
+      "prompt_tokens": 47254,
+      "completion_tokens": 57417,
+      "reasoning_tokens": 51723,
+      "cost_usd": 2.674712,
+      "raw_bytes": 13639
+    }
+  ]
+}
