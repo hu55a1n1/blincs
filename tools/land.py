@@ -5,7 +5,7 @@ Runs every check required before pushing or merging:
   - clean working tree (unless --skip-clean-check)
   - Python BLAKE3 official 35-vector check
   - BLINCS (SLINCS-128[BLAKE3]) canonical KAT digests (SHA-256 + BLAKE3) and Python oracle (3 vectors + 87 negative cases)
-  - static domain separation + SPEC.md table & SecretKey boundary check (tools/domain_sep.py)
+  - static domain separation & SecretKey boundary check (tools/domain_sep.py)
   - cargo fetch --locked + Cargo.lock BLAKE3 & SHA-256 hashsets
   - cargo check --locked for the separate bench workspace (no timing)
   - cargo fmt --all -- --check

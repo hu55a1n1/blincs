@@ -112,3 +112,18 @@ fn public_api_roundtrip_and_cross_crate_verify() {
 
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn domain_sep_runs_without_vestigial_spec_md() {
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"));
+    assert!(!root.join("SPEC.md").exists(), "vestigial SPEC.md stub must stay deleted (normative spec lives in blincs-paper/BLINCS_SPEC.pdf)");
+    let script = root.join("tools").join("domain_sep.py");
+    if let Ok(out) = std::process::Command::new("python3").arg(&script).output() {
+        assert!(
+            out.status.success(),
+            "tools/domain_sep.py failed without SPEC.md:\n{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+    }
+}

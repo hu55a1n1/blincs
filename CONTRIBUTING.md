@@ -5,7 +5,6 @@
 ## Repository layout
 
 ```text
-SPEC.md                 Domain-separation tables parsed by tools/domain_sep.py (full spec in blincs-paper)
 QUALITY.md              Verification layers, Causal Testing, and reproduction commands
 SECURITY.md             Threat model, operational boundaries, and verified KAT digests
 src/

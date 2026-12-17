@@ -10,7 +10,7 @@ use std::time::Instant;
 
 const SEED_FILE_LEN: usize = 32;
 
-// Local host `Randomness` ratchet contexts (not part of the wire signature protocol; checked against `SPEC.md`).
+// Local host `Randomness` ratchet contexts (not part of the wire signature protocol; checked by `tools/domain_sep.py`).
 const CTX_MIX: &str = "BLINCS 2026-12-08 randomness: mix";
 const CTX_NEXT_SEED: &str = "BLINCS 2026-12-08 randomness: next seed";
 const CTX_RUN_KEY: &str = "BLINCS 2026-12-08 randomness: key of this run";

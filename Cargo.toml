@@ -27,7 +27,6 @@ include = [
     "/reference/blake3_test_vectors.json",
     "/test_vectors",
     "/tools/*.py",
-    "/SPEC.md",
     "/CHANGELOG.md",
     "/CONTRIBUTING.md",
     "/README.md",
