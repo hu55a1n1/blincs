@@ -432,7 +432,7 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     assert_ne!(a, b, "ratcheting must produce distinct outputs even on repeated OS bytes");
 
     let kg = Randomness::from_keys_at([1u8; 32], [2u8; 32], 0);
-    assert_ne!(kg.draw_for_keygen_with_os([3u8; 32]), kg.draw_for_keygen_with_os([3u8; 32]));
+    assert_ne!(kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]), kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]));
 
     // Sink overflow via Write (`?` propagating InvalidData) must still report StreamTooLong (not Producer).
     let host = Signet::from_seed(&test_seed(11));

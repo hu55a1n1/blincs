@@ -7,13 +7,62 @@
 use crate::coding::parse_selector;
 use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
-use crate::one_time::{pack_merkle_pair, verify_core, wots_pk_single, wots_sign_capture_single};
+use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
-    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, KEY_LEN, L2_LEAVES, N, PublicKey, SALT_LEN,
-    SEED_LEN, SecretKey, WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF,
-    WOTS_LAYER_LEN, ct_eq_16, ct_eq_32, ensure_init, t_ht_node, top_heap_slot,
+    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N, SALT_LEN, SEED_LEN, SecretKey,
+    WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, ct_eq_16,
+    ct_eq_32, ensure_init, t_ht_node, top_heap_slot,
 };
-use crate::{ImprintError, SignetId, Sink};
+use crate::{ImprintError, SignetId, Sink, finalize_signed_imprint};
+
+/// Streaming height-`H` binary Merkle accumulator (`16 * H` bytes of stack, zero heap).
+/// Shared across `CompactSignet` keygen, compact hypertree subtrees, and compact FORS trees.
+pub(crate) struct MerkleStack<const H: usize> {
+    slots: [[u8; N]; H],
+    root: [u8; N],
+}
+
+impl<const H: usize> MerkleStack<H> {
+    #[inline]
+    pub(crate) const fn new() -> Self {
+        Self { slots: [[0u8; N]; H], root: [0u8; N] }
+    }
+
+    #[inline(always)]
+    pub(crate) fn push(
+        &mut self,
+        pub_eng: &HashEngine,
+        local_idx: usize,
+        mut node: [u8; N],
+        parent_ctr: impl Fn(usize, usize) -> u64,
+        mut on_node: impl FnMut(usize, usize, &[u8; N]),
+    ) {
+        let mut idx = local_idx;
+        for (h, slot) in self.slots.iter_mut().enumerate() {
+            on_node(h, idx, &node);
+            if (idx & 1) == 0 {
+                *slot = node;
+                return;
+            }
+            let mut pair = [0u8; 32];
+            pair[..N].copy_from_slice(slot);
+            pair[N..].copy_from_slice(&node);
+            let parent_local = idx >> 1;
+            let parent_h = h + 1;
+            node = pub_eng.compress_at_n(&pair, parent_ctr(parent_h, parent_local));
+            idx = parent_local;
+            if parent_h == H {
+                on_node(parent_h, idx, &node);
+                self.root = node;
+            }
+        }
+    }
+
+    #[inline]
+    pub(crate) const fn root(&self) -> [u8; N] {
+        self.root
+    }
+}
 
 /// Number of 16-byte slots in [`CompactSignet`]'s indexed top-layer (`h = 7..=14`) Merkle cache
 /// (`256` slots = `4,096` bytes; slot `1` is `root`, slot `0` is unused).
@@ -30,7 +79,7 @@ pub const TOP_CACHE_SLOTS: usize = COMPACT_CACHE_SLOTS;
 pub struct CompactSignet {
     seed: [u8; SEED_LEN],
     sk: SecretKey,
-    pk: PublicKey,
+    id: SignetId,
 }
 
 /// Error returned by [`CompactSignet::try_from_seed_and_id`] when `id[0..32]` does not match
@@ -60,34 +109,24 @@ impl CompactSignet {
         let (sk, p) = SecretKey::from_keypair_seed(seed);
         let pub_eng = HashEngine::new(p, Dispatch::OnCore);
 
-        let mut stack = [[0u8; N]; H_L2];
-        let mut root = [0u8; N];
+        let mut tree = MerkleStack::<H_L2>::new();
         for leaf in 0..L2_LEAVES {
-            let mut node = wots_pk_single(&sk, &pub_eng, 2, 0, u16::try_from(leaf).expect("leaf < 16384"));
-            let mut idx = leaf;
-            for (h, slot) in stack.iter_mut().enumerate() {
-                if (idx & 1) == 0 {
-                    *slot = node;
-                    break;
-                }
-                let mut pair = [0u8; 32];
-                pair[..N].copy_from_slice(slot);
-                pair[N..].copy_from_slice(&node);
-                let parent_u = idx >> 1;
-                let parent_h = h + 1;
-                node = pub_eng.compress_at_n(&pair, t_ht_node(2, 0, u8::try_from(parent_h).expect("h <= 14"), u16::try_from(parent_u).expect("u < 8192")));
-                if parent_h >= COMPACT_CACHE_MIN_H {
-                    emit_cache_node(top_heap_slot(parent_h, parent_u), &node);
-                }
-                idx = parent_u;
-                if parent_h == H_L2 {
-                    root = node;
-                }
-            }
+            let node = wots_pk_single(&sk, &pub_eng, 2, 0, u16::try_from(leaf).expect("leaf < 16384"));
+            tree.push(
+                &pub_eng,
+                leaf,
+                node,
+                |h, u| t_ht_node(2, 0, u8::try_from(h).expect("h <= 14"), u16::try_from(u).expect("u < 8192")),
+                |h, u, cur| {
+                    if h >= COMPACT_CACHE_MIN_H {
+                        emit_cache_node(top_heap_slot(h, u), cur);
+                    }
+                },
+            );
         }
 
-        let pk = PublicKey::new(p, root);
-        Self { seed: *seed, sk, pk }
+        let id = SignetId::from_parts(p, tree.root());
+        Self { seed: *seed, sk, id }
     }
 
     /// Fallibly reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)`
@@ -96,15 +135,10 @@ impl CompactSignet {
     pub fn try_from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Result<Self, SeedIdMismatch> {
         ensure_init();
         let (sk, p) = SecretKey::from_keypair_seed(seed);
-        let mut id_p = [0u8; KEY_LEN];
-        let mut id_root = [0u8; N];
-        id_p.copy_from_slice(&id.as_bytes()[..KEY_LEN]);
-        id_root.copy_from_slice(&id.as_bytes()[KEY_LEN..]);
-        if !ct_eq_32(&p, &id_p) {
+        if !ct_eq_32(&p, id.p()) {
             return Err(SeedIdMismatch);
         }
-        let pk = PublicKey::new(p, id_root);
-        Ok(Self { seed: *seed, sk, pk })
+        Ok(Self { seed: *seed, sk, id })
     }
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)` pair
@@ -124,7 +158,7 @@ impl CompactSignet {
     /// The 48-byte verifying key (`SignetId = P(32) || root(16)`).
     #[inline]
     pub fn id(&self) -> SignetId {
-        SignetId::from_bytes(&self.pk.pk_bytes())
+        self.id
     }
 
     /// Sign an in-memory `message` into `out` using caller-supplied `opt_rand` and a reader for
@@ -143,7 +177,7 @@ impl CompactSignet {
     /// }
     /// ```
     pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.pk, opt_rand, message);
+        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
     }
 
@@ -155,41 +189,28 @@ impl CompactSignet {
         read_cache_node: impl Fn(usize) -> [u8; N],
         out: &mut [u8; IMPRINT_LEN],
     ) -> Result<(), ImprintError<E>> {
-        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.pk, opt_rand, feed)?;
+        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
         Ok(())
     }
 
     fn sign_from_r_x(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        self.sign_once(r, x, read_cache_node, out);
-        #[cfg(feature = "glitch-hardening")]
-        {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, x, read_cache_node, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
-        }
-        let pub_eng = self.pk.engine(Dispatch::OnCore);
-        assert!(verify_core(&pub_eng, self.pk.root(), x, out), "BLINCS pre-release self-verify failed");
+        finalize_signed_imprint(&self.id, x, out, |buf| self.sign_once(r, x, read_cache_node, buf));
     }
 
     #[inline(never)]
     fn sign_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
         // C1: Root binding on load.
         let cached_root = read_cache_node(1);
-        assert!(ct_eq_16(&cached_root, self.pk.root()), "CompactSignet L2 cache C1 root mismatch");
+        assert!(ct_eq_16(&cached_root, self.id.root()), "CompactSignet L2 cache C1 root mismatch");
 
-        let pub_eng = self.pk.engine(Dispatch::OnCore);
+        let pub_eng = self.id.engine(Dispatch::OnCore);
         let sel = parse_selector(x);
         let coords = HtCoords::from_j(sel.j);
 
         // 1. Write 32 B salt R and stream FORS (16 x 192 B records) directly into `out`.
         out[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
-        let val0 = fors_sign_compact(&self.sk, &self.pk, coords.j, &sel.fors_idx, out);
+        let val0 = fors_sign_compact(&self.sk, &self.id, coords.j, &sel.fors_idx, out);
 
         // 2. Stream L0 (256 leaves) with zero-waste WOTS_SignCapture.
         let (val1, auth_l0) = stream_subtree_compact::<H_L0>(
@@ -236,17 +257,22 @@ impl CompactSignet {
         assert!(ct_eq_16(&sub_root, &cached_h7), "CompactSignet L2 cache C2 subtree mismatch at h=7");
         out[WIRE_L2_AUTH_OFF..WIRE_L2_AUTH_OFF + COMPACT_CACHE_MIN_H * N].copy_from_slice(auth_l2_lo.as_flattened());
 
-        let mut cur = sub_root;
+        let mut auth_hi = [[0u8; N]; H_L2 - COMPACT_CACHE_MIN_H];
         let mut idx = leaf2 >> COMPACT_CACHE_MIN_H;
-        for h in COMPACT_CACHE_MIN_H..H_L2 {
-            let sib = read_cache_node(top_heap_slot(h, idx ^ 1));
-            out[WIRE_L2_AUTH_OFF + h * N..WIRE_L2_AUTH_OFF + (h + 1) * N].copy_from_slice(&sib);
-            let mut pair = [0u8; 32];
-            pack_merkle_pair(&mut pair, &cur, &sib, idx & 1);
+        for (rel, slot) in auth_hi.iter_mut().enumerate() {
+            let h = COMPACT_CACHE_MIN_H + rel;
+            *slot = read_cache_node(top_heap_slot(h, idx ^ 1));
             idx >>= 1;
-            cur = pub_eng.compress_at_n(&pair, t_ht_node(2, 0, u8::try_from(h + 1).expect("h <= 14"), u16::try_from(idx).expect("u < 128")));
         }
-        assert!(ct_eq_16(&cur, self.pk.root()), "CompactSignet L2 cache C3 path integrity mismatch");
+        out[WIRE_L2_AUTH_OFF + COMPACT_CACHE_MIN_H * N..WIRE_L2_AUTH_OFF + H_L2 * N].copy_from_slice(auth_hi.as_flattened());
+        let cur = pub_eng.compress_merkle_path(
+            &sub_root,
+            &auth_hi,
+            u32::try_from(leaf2 >> COMPACT_CACHE_MIN_H).expect("u < 128"),
+            t_ht_node(2, 0, u8::try_from(COMPACT_CACHE_MIN_H + 1).expect("h <= 14"), 0),
+            1u64 << 14,
+        );
+        assert!(ct_eq_16(&cur, self.id.root()), "CompactSignet L2 cache C3 path integrity mismatch");
     }
 }
 
@@ -264,39 +290,31 @@ fn stream_subtree_compact<const H: usize>(
     wots_out: &mut [u8],
 ) -> ([u8; N], [[u8; N]; H]) {
     let leaves = 1usize << H;
-    let mut stack = [[0u8; N]; H];
+    let mut stack = MerkleStack::<H>::new();
     let mut sibs = [[0u8; N]; H];
-    let mut root = [0u8; N];
 
     for local in 0..leaves {
         let abs_leaf = u16::try_from(leaf_offset + local).expect("leaf < 16384");
-        let mut node = if local == local_target {
+        let node = if local == local_target {
             wots_sign_capture_single(sk, pub_eng, layer, tree, abs_leaf, digest, wots_out)
         } else {
             wots_pk_single(sk, pub_eng, layer, tree, abs_leaf)
         };
-        let mut idx = local;
-        for h in 0..H {
-            if idx == ((local_target >> h) ^ 1) {
-                sibs[h] = node;
-            }
-            if (idx & 1) == 0 {
-                stack[h] = node;
-                break;
-            }
-            let mut pair = [0u8; 32];
-            pair[..N].copy_from_slice(&stack[h]);
-            pair[N..].copy_from_slice(&node);
-            let parent_local = idx >> 1;
-            let parent_h = h + 1;
-            let parent_u = (leaf_offset >> parent_h) + parent_local;
-            node = pub_eng.compress_at_n(&pair, t_ht_node(layer, tree, u8::try_from(parent_h).expect("h <= 14"), u16::try_from(parent_u).expect("u < 8192")));
-            idx = parent_local;
-            if parent_h == H {
-                root = node;
-            }
-        }
+        stack.push(
+            pub_eng,
+            local,
+            node,
+            |parent_h, parent_local| {
+                let parent_u = (leaf_offset >> parent_h) + parent_local;
+                t_ht_node(layer, tree, u8::try_from(parent_h).expect("h <= 14"), u16::try_from(parent_u).expect("u < 8192"))
+            },
+            |h, idx, cur| {
+                if h < H && idx == ((local_target >> h) ^ 1) {
+                    sibs[h] = *cur;
+                }
+            },
+        );
     }
 
-    (root, sibs)
+    (stack.root(), sibs)
 }

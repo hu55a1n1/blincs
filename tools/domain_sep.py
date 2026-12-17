@@ -69,13 +69,14 @@ def parse_spec_domains(spec_text):
     return out, errs
 
 
-def check_static(params_src, spec_text, shipped_sources, verify_src=None):
+def check_static(params_src, spec_text, shipped_sources, verify_src=None, randomness_src=None):
     errors = []
 
-    # 1. Exact 1-to-1 CTX_* equality between src/params.rs and SPEC.md (4 local Randomness contexts).
-    ctxs = re.findall(r'const\s+CTX_([A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)";', params_src)
+    # 1. Exact 1-to-1 CTX_* equality between src/randomness.rs and SPEC.md (4 local Randomness contexts).
+    ctx_src = randomness_src if randomness_src is not None else shipped_sources.get("src/randomness.rs", params_src)
+    ctxs = re.findall(r'const\s+CTX_([A-Z0-9_]+)\s*:\s*&str\s*=\s*"([^"]+)";', ctx_src)
     if len(ctxs) != 4:
-        errors.append(f"expected 4 CTX_* constants in src/params.rs, found {len(ctxs)}")
+        errors.append(f"expected 4 CTX_* constants in src/randomness.rs, found {len(ctxs)}")
     rust_ctx_map, seen_vals = {}, {}
     for name, val in ctxs:
         if val in seen_vals:
@@ -86,7 +87,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     spec_ctx_map, spec_ctx_errs = parse_spec_contexts(spec_text)
     errors.extend(spec_ctx_errs)
     if spec_ctx_map is not None and rust_ctx_map != spec_ctx_map:
-        errors.append(f"src/params.rs CTX_* map != SPEC.md table (rust={sorted(rust_ctx_map.items())}, spec={sorted(spec_ctx_map.items())})")
+        errors.append(f"src/randomness.rs CTX_* map != SPEC.md table (rust={sorted(rust_ctx_map.items())}, spec={sorted(spec_ctx_map.items())})")
 
     # 2. Single-owner DOM_* split:
     #    - `crates/blincs-verify/src/lib.rs` defines the exact 8 public (`P`) domains.
@@ -133,12 +134,12 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
 
 
 def self_test(params_src, spec_text, shipped_sources, verify_src):
-    bad_ctx = params_src.replace(
+    bad_ctx_src = shipped_sources["src/randomness.rs"].replace(
         '"BLINCS 2026-12-08 randomness: next seed"',
         '"BLINCS 2026-12-08 randomness: mix"',
         1,
     )
-    if not any("duplicate context string" in e for e in check_static(bad_ctx, spec_text, shipped_sources, verify_src)):
+    if not any("duplicate context string" in e for e in check_static(params_src, spec_text, shipped_sources, verify_src, randomness_src=bad_ctx_src)):
         raise RuntimeError("self-test failed: duplicate CTX diagnostic not triggered")
 
     bad_dom = params_src.replace("DOM_SK_PRF: u64 = 0xC;", "DOM_SK_PRF: u64 = 0xB;", 1)

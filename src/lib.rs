@@ -86,7 +86,7 @@ use one_time::verify_core;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, sign_hypertree_host};
 #[cfg(feature = "std")]
-use params::{HtCoords, PublicKey, SecretKey};
+use params::{HtCoords, SecretKey};
 use params::{KEY_LEN, N, SALT_LEN, WIRE_SALT_OFF, ct_eq_48, ensure_init, t_h_msg_fin, t_k_msg};
 #[cfg(feature = "std")]
 use std::io;
@@ -213,12 +213,37 @@ impl SignetId {
     }
 
     #[inline]
-    fn split(&self) -> ([u8; KEY_LEN], [u8; N]) {
-        let mut p = [0u8; KEY_LEN];
-        let mut root = [0u8; N];
-        p.copy_from_slice(&self.bytes[..KEY_LEN]);
-        root.copy_from_slice(&self.bytes[KEY_LEN..]);
-        (p, root)
+    pub(crate) fn from_parts(p: [u8; KEY_LEN], root: [u8; N]) -> Self {
+        ensure_init();
+        let mut bytes = [0u8; SIGNET_ID_LEN];
+        bytes[..KEY_LEN].copy_from_slice(&p);
+        bytes[KEY_LEN..].copy_from_slice(&root);
+        Self { bytes }
+    }
+
+    #[inline]
+    pub(crate) fn p(&self) -> &[u8; KEY_LEN] {
+        self.bytes[..KEY_LEN].try_into().unwrap()
+    }
+
+    #[inline]
+    pub(crate) fn root(&self) -> &[u8; N] {
+        self.bytes[KEY_LEN..].try_into().unwrap()
+    }
+
+    #[inline]
+    pub(crate) fn engine(&self, dispatch: Dispatch) -> HashEngine {
+        HashEngine::new(*self.p(), dispatch)
+    }
+
+    #[inline]
+    pub(crate) fn derive_k_msg(&self, r: &[u8; SALT_LEN]) -> [u8; 32] {
+        self.engine(Dispatch::OnCore).compress_at(r, t_k_msg())
+    }
+
+    #[inline]
+    pub(crate) fn finalize_h_msg(&self, d_msg: &[u8; 32]) -> [u8; 32] {
+        self.engine(Dispatch::OnCore).compress_at(d_msg, t_h_msg_fin())
     }
 
     /// Verify an [`Imprint`] over an in-memory `message`.
@@ -229,20 +254,18 @@ impl SignetId {
 
     /// Verify a raw 6,656-byte wire signature over an in-memory `message`.
     pub fn verify_bytes(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
-        let (p, root) = self.split();
-        let pub_eng = HashEngine::new(p, Dispatch::OnCore);
+        let pub_eng = self.engine(Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let k_msg = pub_eng.compress_at(&r, t_k_msg());
         let d_msg = hash_message_slice(&k_msg, message);
         let x = pub_eng.compress_at(&d_msg, t_h_msg_fin());
-        if verify_core(&pub_eng, &root, &x, sig) { Ok(()) } else { Err(InvalidImprint) }
+        if verify_core(&pub_eng, self.root(), &x, sig) { Ok(()) } else { Err(InvalidImprint) }
     }
 
     /// Verify an [`Imprint`] over a streamed message in a single forward pass.
     pub fn verify_with<E>(&self, imprint: &Imprint, feed: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
-        let (p, root) = self.split();
-        let pub_eng = HashEngine::new(p, Dispatch::OnCore);
+        let pub_eng = self.engine(Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&imprint.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let k_msg = pub_eng.compress_at(&r, t_k_msg());
@@ -250,8 +273,29 @@ impl SignetId {
             return Err(VerifyError::StreamTooLong);
         };
         let x = pub_eng.compress_at(&d_msg, t_h_msg_fin());
-        if verify_core(&pub_eng, &root, &x, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+        if verify_core(&pub_eng, self.root(), &x, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
     }
+}
+
+/// Shared crash-only signature release policy for both `Signet` and `CompactSignet`:
+/// runs `sign_once` (twice with constant-time comparison under `glitch-hardening`) followed by
+/// mandatory pre-release `verify_core`.
+#[inline]
+pub(crate) fn finalize_signed_imprint(id: &SignetId, x: &[u8; 32], out: &mut [u8; IMPRINT_LEN], sign_once: impl Fn(&mut [u8; IMPRINT_LEN])) {
+    sign_once(out);
+    #[cfg(feature = "glitch-hardening")]
+    {
+        let mut second = [0u8; IMPRINT_LEN];
+        sign_once(&mut second);
+        let second = core::hint::black_box(&second);
+        let mut diff = 0u8;
+        for i in 0..IMPRINT_LEN {
+            diff |= out[i] ^ second[i];
+        }
+        assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
+    }
+    let pub_eng = id.engine(Dispatch::OnCore);
+    assert!(verify_core(&pub_eng, id.root(), x, out), "BLINCS pre-release self-verify failed");
 }
 
 impl PartialEq for SignetId {
@@ -292,7 +336,7 @@ impl fmt::Debug for SignetId {
 pub struct Signet {
     seed: [u8; SEED_LEN],
     sk: SecretKey,
-    pk: PublicKey,
+    id: SignetId,
     top_cache: TopCache,
 }
 
@@ -311,9 +355,8 @@ impl Signet {
         ensure_init();
         let (sk, p) = SecretKey::from_keypair_seed(seed);
         let top_cache = build_top_cache(&sk, p);
-        let root = top_cache.root();
-        let pk = PublicKey::new(p, root);
-        Self { seed: *seed, sk, pk, top_cache }
+        let id = SignetId::from_parts(p, top_cache.root());
+        Self { seed: *seed, sk, id, top_cache }
     }
 
     /// The indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`).
@@ -325,7 +368,7 @@ impl Signet {
     /// The 48-byte verifying key (`SignetId = P(32) || root(16)`).
     #[inline]
     pub fn id(&self) -> SignetId {
-        SignetId::from_bytes(&self.pk.pk_bytes())
+        self.id
     }
 
     /// Sign an in-memory `message` with hedged randomness from `randomness`.
@@ -342,31 +385,18 @@ impl Signet {
     /// under `K_salt` to reject concurrent stream mutation).
     pub fn imprint_with<E>(&self, randomness: &Randomness, feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
-        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.pk, &opt_rand, feed)?;
+        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, &opt_rand, feed)?;
         Ok(self.sign_from_r_x(&r, &x))
     }
 
     pub(crate) fn imprint_with_opt_rand(&self, opt_rand: &[u8; 32], message: &[u8]) -> Imprint {
-        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.pk, opt_rand, message);
+        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
         self.sign_from_r_x(&r, &x)
     }
 
     fn sign_from_r_x(&self, r: &[u8; SALT_LEN], x: &[u8; 32]) -> Imprint {
         let mut out = [0u8; IMPRINT_LEN];
-        self.sign_once(r, x, &mut out);
-        #[cfg(feature = "glitch-hardening")]
-        {
-            let mut second = [0u8; IMPRINT_LEN];
-            self.sign_once(r, x, &mut second);
-            let second = core::hint::black_box(&second);
-            let mut diff = 0u8;
-            for i in 0..IMPRINT_LEN {
-                diff |= out[i] ^ second[i];
-            }
-            assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
-        }
-        let pub_eng = self.pk.engine(Dispatch::OnCore);
-        assert!(verify_core(&pub_eng, self.pk.root(), x, &out), "BLINCS pre-release self-verify failed");
+        finalize_signed_imprint(&self.id, x, &mut out, |buf| self.sign_once(r, x, buf));
         Imprint(out)
     }
 
@@ -375,8 +405,8 @@ impl Signet {
         let sel = parse_selector(x);
         let coords = HtCoords::from_j(sel.j);
         out[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
-        let val0 = fors_sign_host(&self.sk, &self.pk, coords.j, &sel.fors_idx, out);
-        sign_hypertree_host(&self.sk, &self.pk, &self.top_cache, coords, &val0, out);
+        let val0 = fors_sign_host(&self.sk, &self.id, coords.j, &sel.fors_idx, out);
+        sign_hypertree_host(&self.sk, &self.id, &self.top_cache, coords, &val0, out);
     }
 }
 

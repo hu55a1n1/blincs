@@ -74,7 +74,6 @@ impl HashEngine {
 
     /// Walk one binary Merkle authentication path of `auth_path.len()` levels starting at `leaf`
     /// and `leaf_index`, advancing the per-level counter by `level_stride` from `base_counter`.
-    #[cfg(feature = "std")]
     #[inline]
     pub(crate) fn compress_merkle_path(&self, leaf: &[u8; N], auth_path: &[[u8; N]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; N] {
         self.hasher.compress_merkle_path_trunc16(leaf, auth_path, leaf_index, base_counter, level_stride)

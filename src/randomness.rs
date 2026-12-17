@@ -1,4 +1,4 @@
-use crate::params::{CTX_KEYGEN_KEY, CTX_MIX, CTX_NEXT_SEED, CTX_RUN_KEY, N, derive_key, ensure_init, first_n};
+use crate::params::{N, ensure_init};
 use blake3_servil_core::{Mode, convenience};
 use std::fmt;
 use std::fs::{self, File, OpenOptions};
@@ -8,12 +8,24 @@ use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 use std::time::Instant;
 
-pub(crate) const SEED_FILE_LEN: usize = 32;
+const SEED_FILE_LEN: usize = 32;
+
+// Local host `Randomness` ratchet contexts (not part of the wire signature protocol; checked against `SPEC.md`).
+const CTX_MIX: &str = "BLINCS 2026-12-08 randomness: mix";
+const CTX_NEXT_SEED: &str = "BLINCS 2026-12-08 randomness: next seed";
+const CTX_RUN_KEY: &str = "BLINCS 2026-12-08 randomness: key of this run";
+const CTX_KEYGEN_KEY: &str = "BLINCS 2026-12-08 randomness: keygen key";
+
+#[inline]
+fn derive_key(context: &str, material: &[u8]) -> [u8; 32] {
+    ensure_init();
+    *convenience::hash_with(Mode::DeriveKey(context), material).as_bytes()
+}
 
 /// Fill 32 bytes from the OS cryptographic randomness source (`getrandom(2)` on Linux,
 /// `getentropy(2)` on macOS, `BCryptGenRandom` on Windows). Fails on any error or incomplete fill.
 #[allow(unsafe_code)]
-pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
+fn read_os_randomness() -> io::Result<[u8; 32]> {
     let mut bytes = [0u8; 32];
 
     #[cfg(target_os = "linux")]
@@ -82,45 +94,46 @@ pub(crate) fn read_os_randomness() -> io::Result<[u8; 32]> {
     }
 }
 
-/// Capture opaque local diversification bytes from the system monotonic clock (`Instant::hash`).
-pub(crate) fn read_monotonic_clock() -> Vec<u8> {
-    struct Collect(Vec<u8>);
-    impl Hasher for Collect {
+/// Mix optional prior persisted salt, OS randomness, process ID, and monotonic clock bytes
+/// directly into a stack BLAKE3 `DeriveKey(CTX_MIX)` hasher (zero heap allocations).
+fn mix_pool(prior_salt: Option<&[u8; SEED_FILE_LEN]>, system: &[u8; 32], pid: u32) -> [u8; 32] {
+    ensure_init();
+    struct Feed<'a> {
+        h: &'a mut convenience::Hasher,
+        wrote: usize,
+    }
+    impl Hasher for Feed<'_> {
         fn write(&mut self, bytes: &[u8]) {
-            self.0.extend_from_slice(bytes);
+            self.h.update(bytes);
+            self.wrote += bytes.len();
         }
         fn finish(&self) -> u64 {
             0
         }
     }
-    let mut c = Collect(Vec::with_capacity(16));
-    Instant::now().hash(&mut c);
-    assert!(!c.0.is_empty(), "monotonic clock yielded no bytes");
-    c.0
-}
-
-/// Pure state-mixing function (`SPEC.md`, "Signer randomness").
-/// Mixes optional prior persisted salt, OS randomness, process ID, and monotonic clock bytes.
-pub(crate) fn mix_pool(prior_salt: Option<&[u8; SEED_FILE_LEN]>, system: &[u8; 32], pid: u32, clock: &[u8]) -> [u8; 32] {
-    let mut material = Vec::with_capacity(1 + SEED_FILE_LEN + 32 + 4 + clock.len());
+    let mut h = convenience::Hasher::new(Mode::DeriveKey(CTX_MIX), None);
     match prior_salt {
         Some(salt) => {
-            material.push(u8::try_from(SEED_FILE_LEN).unwrap());
-            material.extend_from_slice(salt);
+            h.update(&[u8::try_from(SEED_FILE_LEN).unwrap()]);
+            h.update(salt);
         }
-        None => material.push(0),
+        None => {
+            h.update(&[0]);
+        }
     }
-    material.extend_from_slice(system);
-    material.extend_from_slice(&pid.to_le_bytes());
-    material.extend_from_slice(clock);
-    derive_key(CTX_MIX, &material)
+    h.update(system);
+    h.update(&pid.to_le_bytes());
+    let mut feed = Feed { h: &mut h, wrote: 0 };
+    Instant::now().hash(&mut feed);
+    assert!(feed.wrote > 0, "monotonic clock yielded no bytes");
+    *h.finalize().as_bytes()
 }
 
-pub(crate) fn expand_pool(pool: &[u8; 32]) -> ([u8; SEED_FILE_LEN], [u8; 32], [u8; 32]) {
+fn expand_pool(pool: &[u8; 32]) -> ([u8; SEED_FILE_LEN], [u8; 32], [u8; 32]) {
     (derive_key(CTX_NEXT_SEED, pool), derive_key(CTX_RUN_KEY, pool), derive_key(CTX_KEYGEN_KEY, pool))
 }
 
-pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE_LEN]> {
+fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE_LEN]> {
     let mut buf = [0u8; SEED_FILE_LEN + 1];
     let mut filled = 0usize;
     while filled < buf.len() {
@@ -140,79 +153,53 @@ pub(crate) fn read_exact_seed(file: &mut impl Read) -> io::Result<[u8; SEED_FILE
     Ok(buf[..SEED_FILE_LEN].try_into().unwrap())
 }
 
-#[cfg(all(
-    target_os = "linux",
-    any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "s390x")
-))]
-const O_NOFOLLOW: i32 = 0o0040_0000;
-#[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")))]
-const O_NOFOLLOW: i32 = 0o0010_0000;
-#[cfg(target_os = "macos")]
-const O_NOFOLLOW: i32 = 0x0100;
+#[cfg(unix)]
+mod unix_abi {
+    #[cfg(target_os = "macos")]
+    pub const O_NOFOLLOW: i32 = 0x0100;
+    #[cfg(target_os = "macos")]
+    pub const O_NONBLOCK: i32 = 0x0004;
+    #[cfg(target_os = "macos")]
+    pub const ELOOP: i32 = 62;
 
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "loongarch64",
-        target_arch = "s390x",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "powerpc",
-        target_arch = "powerpc64"
-    )
-))]
-const O_NONBLOCK: i32 = 0o0000_4000;
-#[cfg(target_os = "macos")]
-const O_NONBLOCK: i32 = 0x0004;
-
-#[cfg(all(
-    target_os = "linux",
-    any(
-        target_arch = "x86",
-        target_arch = "x86_64",
-        target_arch = "riscv32",
-        target_arch = "riscv64",
-        target_arch = "loongarch64",
-        target_arch = "s390x",
-        target_arch = "arm",
-        target_arch = "aarch64",
-        target_arch = "powerpc",
-        target_arch = "powerpc64"
-    )
-))]
-const ELOOP: i32 = 40;
-#[cfg(target_os = "macos")]
-const ELOOP: i32 = 62;
-
-#[cfg(not(any(
-    target_os = "macos",
-    target_os = "windows",
-    all(
+    #[cfg(all(
         target_os = "linux",
-        any(
-            target_arch = "x86",
-            target_arch = "x86_64",
-            target_arch = "riscv32",
-            target_arch = "riscv64",
-            target_arch = "loongarch64",
-            target_arch = "s390x",
-            target_arch = "arm",
-            target_arch = "aarch64",
-            target_arch = "powerpc",
-            target_arch = "powerpc64"
+        any(target_arch = "x86", target_arch = "x86_64", target_arch = "riscv32", target_arch = "riscv64", target_arch = "loongarch64", target_arch = "s390x")
+    ))]
+    pub const O_NOFOLLOW: i32 = 0o0040_0000;
+    #[cfg(all(target_os = "linux", any(target_arch = "arm", target_arch = "aarch64", target_arch = "powerpc", target_arch = "powerpc64")))]
+    pub const O_NOFOLLOW: i32 = 0o0010_0000;
+    #[cfg(target_os = "linux")]
+    pub const O_NONBLOCK: i32 = 0o0000_4000;
+    #[cfg(target_os = "linux")]
+    pub const ELOOP: i32 = 40;
+
+    #[cfg(not(any(
+        target_os = "macos",
+        all(
+            target_os = "linux",
+            any(
+                target_arch = "x86",
+                target_arch = "x86_64",
+                target_arch = "riscv32",
+                target_arch = "riscv64",
+                target_arch = "loongarch64",
+                target_arch = "s390x",
+                target_arch = "arm",
+                target_arch = "aarch64",
+                target_arch = "powerpc",
+                target_arch = "powerpc64"
+            )
         )
-    )
-)))]
-compile_error!(
-    "blincs `std` requires an explicit atomic no-follow ABI definition (Linux on supported arches, macOS, or Windows); use `default-features = false` for `#![no_std]`"
-);
+    )))]
+    compile_error!(
+        "blincs `std` requires an explicit atomic no-follow ABI definition (Linux on supported arches, macOS, or Windows); use `default-features = false` for `#![no_std]`"
+    );
+}
 
 #[cfg(unix)]
 fn open_private_regular_file(path: &Path) -> io::Result<File> {
+    use unix_abi::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
     let file = {
         use std::os::unix::fs::OpenOptionsExt;
         OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {
@@ -262,16 +249,16 @@ fn parent_dir(path: &Path) -> io::Result<&Path> {
 fn temp_sibling_path(path: &Path) -> io::Result<PathBuf> {
     let parent = parent_dir(path)?;
     let name = path.file_name().and_then(|n| n.to_str()).unwrap_or("blincs-salt");
-    let nonce = first_n(&read_os_randomness()?);
+    let os_rand = read_os_randomness()?;
     let mut suffix = String::with_capacity(2 * N);
-    for &b in &nonce {
+    for &b in &os_rand[..N] {
         use std::fmt::Write;
         write!(&mut suffix, "{b:02x}").unwrap();
     }
     Ok(parent.join(format!(".{name}.{suffix}.tmp")))
 }
 
-fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN], sync: bool) -> io::Result<()> {
+fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN]) -> io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -280,10 +267,28 @@ fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN], sync: bool) -> io::Re
         opts.mode(0o600);
     }
     let mut f = opts.open(tmp)?;
-    if let Err(e) = f.write_all(seed).and_then(|()| if sync { f.sync_all() } else { Ok(()) }) {
+    if let Err(e) = f.write_all(seed).and_then(|()| f.sync_all()) {
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
+    Ok(())
+}
+
+fn publish_seed_file(path: &Path, seed: &[u8; SEED_FILE_LEN], replace: bool) -> io::Result<()> {
+    let tmp = temp_sibling_path(path)?;
+    write_temp_seed(&tmp, seed)?;
+    if replace {
+        if let Err(e) = fs::rename(&tmp, path) {
+            let _ = fs::remove_file(&tmp);
+            return Err(e);
+        }
+    } else {
+        let link_res = fs::hard_link(&tmp, path);
+        let _ = fs::remove_file(&tmp);
+        link_res?;
+    }
+    #[cfg(unix)]
+    File::open(parent_dir(path)?)?.sync_all()?;
     Ok(())
 }
 
@@ -325,18 +330,9 @@ impl Randomness {
     pub fn create(path: impl AsRef<Path>) -> io::Result<()> {
         ensure_init();
         let path = path.as_ref();
-        let pool = mix_pool(None, &read_os_randomness()?, std::process::id(), &read_monotonic_clock());
+        let pool = mix_pool(None, &read_os_randomness()?, std::process::id());
         let next_seed = derive_key(CTX_NEXT_SEED, &pool);
-
-        let tmp = temp_sibling_path(path)?;
-        write_temp_seed(&tmp, &next_seed, true)?;
-        let link_res = fs::hard_link(&tmp, path);
-        let _ = fs::remove_file(&tmp);
-        link_res?;
-
-        #[cfg(unix)]
-        File::open(parent_dir(path)?)?.sync_all()?;
-        Ok(())
+        publish_seed_file(path, &next_seed, false)
     }
 
     /// Read the existing 32-byte state file at `path` and mix it with OS randomness,
@@ -358,17 +354,9 @@ impl Randomness {
         let prior = read_exact_seed(&mut f)?;
         drop(f);
 
-        let pool = mix_pool(Some(&prior), &read_os_randomness()?, std::process::id(), &read_monotonic_clock());
+        let pool = mix_pool(Some(&prior), &read_os_randomness()?, std::process::id());
         let (next_seed, run_key, keygen_key) = expand_pool(&pool);
-
-        let tmp = temp_sibling_path(path)?;
-        write_temp_seed(&tmp, &next_seed, true)?;
-        if let Err(e) = fs::rename(&tmp, path) {
-            let _ = fs::remove_file(&tmp);
-            return Err(e);
-        }
-        #[cfg(unix)]
-        File::open(parent_dir(path)?)?.sync_all()?;
+        publish_seed_file(path, &next_seed, true)?;
 
         Ok(Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: 0 }) })
     }
@@ -378,46 +366,48 @@ impl Randomness {
         Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: start }) }
     }
 
-    fn ratchet_draw(&self, for_keygen: bool, os_bytes: [u8; 32]) -> [u8; 32] {
+    /// Fast-key-erasure BLAKE3 keyed XOF ratchet: mixes `os_bytes || counter` under `key`,
+    /// overwrites `key` with the first 32 output bytes, and writes the remaining bytes into `out`.
+    fn ratchet_into(&self, use_keygen_key: bool, os_bytes: &[u8], out: &mut [u8]) {
         ensure_init();
+        assert!(os_bytes.len() <= 64 && out.len() <= 64);
         let mut st = self.state.lock().expect("randomness state poisoned");
         let counter = st.count;
         st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");
-        let mut input = [0u8; 40];
-        input[..32].copy_from_slice(&os_bytes);
-        input[32..40].copy_from_slice(&counter.to_le_bytes());
-        let key = if for_keygen { &mut st.keygen_key } else { &mut st.run_key };
-        let mut out = [0u8; 64];
-        convenience::hash_xof(Mode::Keyed(key), &input).fill(&mut out);
-        key.copy_from_slice(&out[..32]);
-        out[32..64].try_into().unwrap()
-    }
 
-    fn ratchet_draw_64(&self, os_a: [u8; 32], os_b: [u8; 32]) -> [u8; 64] {
-        ensure_init();
-        let mut st = self.state.lock().expect("randomness state poisoned");
-        let counter = st.count;
-        st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");
         let mut input = [0u8; 72];
-        input[..32].copy_from_slice(&os_a);
-        input[32..64].copy_from_slice(&os_b);
-        input[64..72].copy_from_slice(&counter.to_le_bytes());
-        let mut out = [0u8; 96];
-        convenience::hash_xof(Mode::Keyed(&st.keygen_key), &input).fill(&mut out);
-        st.keygen_key.copy_from_slice(&out[..32]);
-        out[32..96].try_into().unwrap()
+        let n_os = os_bytes.len();
+        input[..n_os].copy_from_slice(os_bytes);
+        input[n_os..n_os + 8].copy_from_slice(&counter.to_le_bytes());
+
+        let key = if use_keygen_key { &mut st.keygen_key } else { &mut st.run_key };
+        let mut xof_buf = [0u8; 96];
+        let total = 32 + out.len();
+        convenience::hash_xof(Mode::Keyed(key), &input[..n_os + 8]).fill(&mut xof_buf[..total]);
+        key.copy_from_slice(&xof_buf[..32]);
+        out.copy_from_slice(&xof_buf[32..total]);
     }
 
     pub(crate) fn draw_with_os(&self, os_result: io::Result<[u8; 32]>) -> [u8; 32] {
         let os_bytes = os_result.expect("BLINCS: OS cryptographic randomness failed");
-        self.ratchet_draw(false, os_bytes)
+        let mut out = [0u8; 32];
+        self.ratchet_into(false, &os_bytes, &mut out);
+        out
     }
 
     /// Draw a fresh 32-byte per-imprint `opt_rand` by mixing fresh OS cryptographic randomness
-    /// into the fast-key-erasure ratcheting `run_key`. Panics fail-closed if the OS RNG fails
-    /// (`BLINCS_SPEC.tex` §5.2 R2).
+    /// into the fast-key-erasure ratcheting `run_key`. Panics fail-closed if the OS RNG fails.
     pub(crate) fn draw(&self) -> [u8; 32] {
         self.draw_with_os(read_os_randomness())
+    }
+
+    pub(crate) fn draw_for_keygen_64_with_os(&self, os_a: [u8; 32], os_b: [u8; 32]) -> [u8; 64] {
+        let mut os = [0u8; 64];
+        os[..32].copy_from_slice(&os_a);
+        os[32..64].copy_from_slice(&os_b);
+        let mut out = [0u8; 64];
+        self.ratchet_into(true, &os, &mut out);
+        out
     }
 
     /// Draw an indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`) for
@@ -426,12 +416,7 @@ impl Randomness {
     pub(crate) fn draw_for_keygen_64(&self) -> io::Result<[u8; 64]> {
         let os_a = read_os_randomness()?;
         let os_b = read_os_randomness()?;
-        Ok(self.ratchet_draw_64(os_a, os_b))
-    }
-
-    #[cfg(test)]
-    pub(crate) fn draw_for_keygen_with_os(&self, os_bytes: [u8; 32]) -> [u8; 32] {
-        self.ratchet_draw(true, os_bytes)
+        Ok(self.draw_for_keygen_64_with_os(os_a, os_b))
     }
 
     #[cfg(test)]

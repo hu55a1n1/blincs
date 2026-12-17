@@ -525,6 +525,53 @@ fn stream_fors<E>(
     Ok(fold_fors_quad(pub_th, j, &roots))
 }
 
+#[allow(clippy::too_many_arguments)]
+#[inline]
+fn verify_wots_chunk16(
+    pub_th: &TreeHasher,
+    layer: u8,
+    tree: u32,
+    leaf: u16,
+    v: &[u8; WOTS_LEN],
+    chunk: usize,
+    grp: &mut [[u8; N]; 16],
+    step_in: &mut [[u8; N]; 16],
+    step_ctr: &mut [u64; 16],
+    step_idx: &mut [u8; 16],
+    step_out: &mut [[u8; N]; 16],
+    q_ctr: &mut [u64; 4],
+) -> [u8; N] {
+    let q_base = chunk * 4;
+    let c_base = chunk * 16;
+    for step in 0..WOTS_STEPS {
+        let min_v = WOTS_STEPS - step;
+        let mut cnt = 0usize;
+        for (k, &elem) in grp.iter().enumerate() {
+            let c = c_base + k;
+            if v[c] >= min_v {
+                step_in[cnt] = elem;
+                step_ctr[cnt] = t_wots_chain(layer, tree, leaf, u8::try_from(c).expect("c < 64"), step);
+                step_idx[cnt] = u8::try_from(k).expect("k < 16");
+                cnt += 1;
+            }
+        }
+        if cnt > 0 {
+            pub_th.compress_many_at_trunc16(&step_in[..cnt], &step_ctr[..cnt], &mut step_out[..cnt]);
+            for i in 0..cnt {
+                grp[usize::from(step_idx[i])] = step_out[i];
+            }
+        }
+    }
+    for (q_rel, slot) in q_ctr.iter_mut().enumerate() {
+        *slot = t_wots_quad(layer, tree, leaf, 0, u8::try_from(q_base + q_rel).expect("q < 16"));
+    }
+    let (blks4, rem) = grp.as_flattened().as_chunks::<64>();
+    assert!(rem.is_empty());
+    let mut q4 = [[0u8; N]; 4];
+    pub_th.compress_many_at_trunc16(blks4, q_ctr, &mut q4);
+    compress_at_n(pub_th, q4.as_flattened(), t_wots_quad(layer, tree, leaf, 1, u8::try_from(chunk).expect("chunk < 4")))
+}
+
 #[inline(never)]
 fn stream_wots_layer<E>(
     pub_th: &TreeHasher,
@@ -535,7 +582,7 @@ fn stream_wots_layer<E>(
     read_exact: &mut impl FnMut(&mut [u8]) -> Result<(), E>,
 ) -> Result<[u8; N], StreamVerifyError<E>> {
     let v = wots_mt_unrank(digest);
-    let mut mid16 = [[0u8; N]; 16];
+    let mut mid4 = [[0u8; N]; 4];
     let mut grp = [[0u8; N]; 16];
     let mut step_in = [[0u8; N]; 16];
     let mut step_ctr = [0u64; 16];
@@ -543,44 +590,10 @@ fn stream_wots_layer<E>(
     let mut step_out = [[0u8; N]; 16];
     let mut q_ctr = [0u64; 4];
 
-    for chunk in 0..4usize {
-        let q_base = chunk * 4;
-        let c_base = chunk * 16;
+    for (chunk, mid_slot) in mid4.iter_mut().enumerate() {
         read_exact(grp.as_flattened_mut()).map_err(StreamVerifyError::Reader)?;
-        for step in 0..WOTS_STEPS {
-            let min_v = WOTS_STEPS - step;
-            let mut cnt = 0usize;
-            for (k, &elem) in grp.iter().enumerate() {
-                let c = c_base + k;
-                if v[c] >= min_v {
-                    step_in[cnt] = elem;
-                    step_ctr[cnt] = t_wots_chain(layer, tree, leaf, u8::try_from(c).expect("c < 64"), step);
-                    step_idx[cnt] = u8::try_from(k).expect("k < 16");
-                    cnt += 1;
-                }
-            }
-            if cnt > 0 {
-                pub_th.compress_many_at_trunc16(&step_in[..cnt], &step_ctr[..cnt], &mut step_out[..cnt]);
-                for i in 0..cnt {
-                    grp[usize::from(step_idx[i])] = step_out[i];
-                }
-            }
-        }
-        for (q_rel, slot) in q_ctr.iter_mut().enumerate() {
-            *slot = t_wots_quad(layer, tree, leaf, 0, u8::try_from(q_base + q_rel).expect("q < 16"));
-        }
-        let (blks4, rem) = grp.as_flattened().as_chunks::<64>();
-        assert!(rem.is_empty());
-        pub_th.compress_many_at_trunc16(blks4, &q_ctr, &mut mid16[q_base..q_base + 4]);
+        *mid_slot = verify_wots_chunk16(pub_th, layer, tree, leaf, &v, chunk, &mut grp, &mut step_in, &mut step_ctr, &mut step_idx, &mut step_out, &mut q_ctr);
     }
-
-    for (q, slot) in q_ctr.iter_mut().enumerate() {
-        *slot = t_wots_quad(layer, tree, leaf, 1, u8::try_from(q).expect("q < 4"));
-    }
-    let (blk1, rem1) = mid16.as_flattened().as_chunks::<64>();
-    assert!(rem1.is_empty());
-    let mut mid4 = [[0u8; N]; 4];
-    pub_th.compress_many_at_trunc16(blk1, &q_ctr, &mut mid4);
     Ok(compress_at_n(pub_th, mid4.as_flattened(), t_wots_quad(layer, tree, leaf, 2, 0)))
 }
 
@@ -885,39 +898,12 @@ fn verify_wots_slice_low_stack(pub_th: &TreeHasher, layer: u8, tree: u32, leaf: 
     let mut q_ctr = [0u64; 4];
 
     for (chunk, mid_slot) in mid4.iter_mut().enumerate() {
-        let q_base = chunk * 4;
         let c_base = chunk * 16;
         for (k, g) in grp.iter_mut().enumerate() {
             let off = (c_base + k) * N;
             g.copy_from_slice(&wots_wire[off..off + N]);
         }
-        for step in 0..WOTS_STEPS {
-            let min_v = WOTS_STEPS - step;
-            let mut cnt = 0usize;
-            for (k, &elem) in grp.iter().enumerate() {
-                let c = c_base + k;
-                if v[c] >= min_v {
-                    step_in[cnt] = elem;
-                    step_ctr[cnt] = t_wots_chain(layer, tree, leaf, u8::try_from(c).expect("c < 64"), step);
-                    step_idx[cnt] = u8::try_from(k).expect("k < 16");
-                    cnt += 1;
-                }
-            }
-            if cnt > 0 {
-                pub_th.compress_many_at_trunc16(&step_in[..cnt], &step_ctr[..cnt], &mut step_out[..cnt]);
-                for i in 0..cnt {
-                    grp[usize::from(step_idx[i])] = step_out[i];
-                }
-            }
-        }
-        for (q_rel, slot) in q_ctr.iter_mut().enumerate() {
-            *slot = t_wots_quad(layer, tree, leaf, 0, u8::try_from(q_base + q_rel).expect("q < 16"));
-        }
-        let (blks4, rem) = grp.as_flattened().as_chunks::<64>();
-        assert!(rem.is_empty());
-        let mut q4 = [[0u8; N]; 4];
-        pub_th.compress_many_at_trunc16(blks4, &q_ctr, &mut q4);
-        *mid_slot = compress_at_n(pub_th, q4.as_flattened(), t_wots_quad(layer, tree, leaf, 1, u8::try_from(chunk).expect("chunk < 4")));
+        *mid_slot = verify_wots_chunk16(pub_th, layer, tree, leaf, &v, chunk, &mut grp, &mut step_in, &mut step_ctr, &mut step_idx, &mut step_out, &mut q_ctr);
     }
     compress_at_n(pub_th, mid4.as_flattened(), t_wots_quad(layer, tree, leaf, 2, 0))
 }

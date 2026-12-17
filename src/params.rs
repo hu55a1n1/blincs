@@ -1,7 +1,5 @@
 use crate::engine::{Dispatch, HashEngine};
 use blake3_servil_core::{Hash, initialize};
-#[cfg(feature = "std")]
-use blake3_servil_core::{Mode, convenience};
 
 // Re-export the single-owner public protocol constants, 8 public counter-tweak domains, and
 // constant-time helpers from standalone `blincs-verify`.
@@ -97,76 +95,9 @@ const _: () = {
     assert!(t_ht_node(2, (1u32 << 22) - 1, 14, 8_191) < MAX_STD_XOF_COUNTER);
 };
 
-// Local host `Randomness` ratchet contexts (not part of the wire signature protocol).
-#[cfg(feature = "std")]
-pub(crate) const CTX_MIX: &str = "BLINCS 2026-12-08 randomness: mix";
-#[cfg(feature = "std")]
-pub(crate) const CTX_NEXT_SEED: &str = "BLINCS 2026-12-08 randomness: next seed";
-#[cfg(feature = "std")]
-pub(crate) const CTX_RUN_KEY: &str = "BLINCS 2026-12-08 randomness: key of this run";
-#[cfg(feature = "std")]
-pub(crate) const CTX_KEYGEN_KEY: &str = "BLINCS 2026-12-08 randomness: keygen key";
-
 #[inline]
 pub(crate) fn ensure_init() {
     initialize();
-}
-
-#[cfg(feature = "std")]
-#[inline]
-pub(crate) fn derive_key(context: &str, material: &[u8]) -> [u8; 32] {
-    *convenience::hash_with(Mode::DeriveKey(context), material).as_bytes()
-}
-
-#[cfg(feature = "std")]
-#[inline]
-pub(crate) fn first_n(full: &[u8; 32]) -> [u8; N] {
-    let mut out = [0u8; N];
-    out.copy_from_slice(&full[..N]);
-    out
-}
-
-/// Signer-side public key parameters (`P(32)` and `root(16)` forming canonical 48 B `PK`).
-#[derive(Clone, Copy)]
-pub(crate) struct PublicKey {
-    p: [u8; KEY_LEN],
-    root: [u8; N],
-}
-
-impl PublicKey {
-    #[inline]
-    pub(crate) fn new(p: [u8; KEY_LEN], root: [u8; N]) -> Self {
-        ensure_init();
-        Self { p, root }
-    }
-
-    #[inline]
-    pub(crate) fn root(&self) -> &[u8; N] {
-        &self.root
-    }
-
-    #[inline]
-    pub(crate) fn pk_bytes(&self) -> [u8; SIGNET_ID_LEN] {
-        let mut out = [0u8; SIGNET_ID_LEN];
-        out[..KEY_LEN].copy_from_slice(&self.p);
-        out[KEY_LEN..].copy_from_slice(&self.root);
-        out
-    }
-
-    #[inline]
-    pub(crate) fn engine(&self, dispatch: Dispatch) -> HashEngine {
-        HashEngine::new(self.p, dispatch)
-    }
-
-    #[inline]
-    pub(crate) fn derive_k_msg(&self, r: &[u8; SALT_LEN]) -> [u8; 32] {
-        self.engine(Dispatch::OnCore).compress_at(r, t_k_msg())
-    }
-
-    #[inline]
-    pub(crate) fn finalize_h_msg(&self, d_msg: &[u8; 32]) -> [u8; 32] {
-        self.engine(Dispatch::OnCore).compress_at(d_msg, t_h_msg_fin())
-    }
 }
 
 /// Secret signing material encapsulating every secret-domain BLAKE3 call (`0x3`, `0x4`, `0x8`, `0xC`):

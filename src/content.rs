@@ -1,6 +1,5 @@
-use crate::ImprintError;
-use crate::params::{PublicKey, SecretKey, ct_eq_32, ensure_init};
-#[cfg(feature = "std")]
+use crate::params::{SecretKey, ct_eq_32, ensure_init};
+use crate::{ImprintError, SignetId};
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Mode, convenience};
 use core::fmt;
@@ -111,6 +110,9 @@ impl Write for Sink<'_> {
 /// Hash a raw message slice `M` directly under 32-byte key `key` (`H_SALT` or `H_MSG`).
 pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
     ensure_init();
+    if message.len() <= 64 {
+        return *TreeHasher::new(Mode::Keyed(key)).on_this_core().compress_at(message, 0).as_bytes();
+    }
     #[cfg(feature = "std")]
     {
         if message.len() <= SMALL_SLICE_LIMIT {
@@ -170,19 +172,19 @@ pub(crate) fn hash_message_with_recheck<E>(
 }
 
 /// Derive `(R, X)` for an in-memory message slice via three-call `H_MSG` (`0x1`, raw, `0x2`).
-pub(crate) fn derive_r_x_from_slice(sk: &SecretKey, pk: &PublicKey, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32]) {
+pub(crate) fn derive_r_x_from_slice(sk: &SecretKey, id: &SignetId, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32]) {
     let k_salt = sk.derive_k_salt(opt_rand);
     let r = hash_message_slice(&k_salt, message);
-    let k_msg = pk.derive_k_msg(&r);
+    let k_msg = id.derive_k_msg(&r);
     let d_msg = hash_message_slice(&k_msg, message);
-    let x = pk.finalize_h_msg(&d_msg);
+    let x = id.finalize_h_msg(&d_msg);
     (r, x)
 }
 
 /// Derive `(R, X)` for a streamed message in two passes with fail-closed pass-2 `H_SALT` recheck.
 pub(crate) fn derive_r_x_from_stream<E>(
     sk: &SecretKey,
-    pk: &PublicKey,
+    id: &SignetId,
     opt_rand: &[u8; 32],
     feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
 ) -> Result<([u8; 32], [u8; 32]), ImprintError<E>> {
@@ -190,13 +192,13 @@ pub(crate) fn derive_r_x_from_stream<E>(
     let Some((r, len1)) = hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)? else {
         return Err(ImprintError::StreamTooLong);
     };
-    let k_msg = pk.derive_k_msg(&r);
+    let k_msg = id.derive_k_msg(&r);
     let Some(recheck) = hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(ImprintError::Producer)? else {
         return Err(ImprintError::StreamTooLong);
     };
     if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
         return Err(ImprintError::StreamChanged);
     }
-    let x = pk.finalize_h_msg(&recheck.digest);
+    let x = id.finalize_h_msg(&recheck.digest);
     Ok((r, x))
 }
