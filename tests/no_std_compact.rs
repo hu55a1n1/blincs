@@ -1,6 +1,6 @@
 //! Behavioral tests that run against `blincs` compiled with `--no-default-features`
-//! (both standard and `--features glitch-hardening`), proving the `#![no_std]` library
-//! profile (`CompactSigningKey`, `VerifyingKey`, `Signature`, `Sink`) end-to-end against the
+//! (standard, `--features glitch-hardening`, and `--features signature`), proving the `#![no_std]`
+//! library profile (`CompactSigningKey`, `VerifyingKey`, `Signature`, `Sink`) end-to-end against the
 //! canonical KAT vectors and negative boundaries.
 
 use blincs::{
@@ -150,4 +150,35 @@ fn no_std_compact_kat_streaming_and_87_negatives() {
         &mut out,
     );
     assert_eq!(err, Err(SignError::StreamChanged));
+}
+
+#[cfg(feature = "signature")]
+#[test]
+fn no_std_signature_traits_verify_and_encoding() {
+    use signature::{SignatureEncoding, Verifier};
+
+    fn verify_generic<V: Verifier<S>, S>(vk: &V, message: &[u8], signature: &S) -> Result<(), signature::Error> {
+        vk.verify(message, signature)
+    }
+
+    let kat = include_str!("../test_vectors/blincs_v2_kat.json");
+    let want_pk: [u8; VERIFYING_KEY_LEN] = hex_decode(extract_json_strings(kat, "pk")[0]).try_into().unwrap();
+    let msg = hex_decode(extract_json_strings(kat, "msg_hex")[0]);
+    let want_sig: [u8; SIGNATURE_LEN] = hex_decode(extract_json_strings(kat, "sig_hex")[0]).try_into().unwrap();
+    let vk = VerifyingKey::from_bytes(&want_pk);
+
+    let signature = Signature::try_from(&want_sig[..]).expect("6,656 bytes");
+    assert!(verify_generic(&vk, &msg, &signature).is_ok());
+
+    let mut bad_sig = want_sig;
+    bad_sig[SIGNATURE_LEN - 1] ^= 0x01;
+    assert!(verify_generic(&vk, &msg, &Signature::from_bytes(&bad_sig)).is_err());
+
+    let mut long = want_sig.to_vec();
+    long.push(0);
+    assert!(Signature::try_from(&want_sig[..SIGNATURE_LEN - 1]).is_err());
+    assert!(Signature::try_from(long.as_slice()).is_err());
+
+    assert_eq!(signature.to_bytes(), want_sig);
+    assert_eq!(<[u8; SIGNATURE_LEN]>::from(signature.clone()), signature.to_bytes());
 }

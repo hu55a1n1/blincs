@@ -127,3 +127,22 @@ fn domain_sep_runs_without_vestigial_spec_md() {
         );
     }
 }
+
+#[test]
+fn signature_feature_is_opt_in() {
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.lines().any(|line| line == "default = [\"std\"]"), "the default feature set must be `std` alone");
+    // Witness line for cargo causal (fails on the base); update it with the manifest.
+    assert!(manifest.lines().any(|line| line == "signature = [\"dep:signature\"]"), "the `signature` feature must be an explicit opt-in feature");
+
+    // Compiles only while `Signature` has zero `TryFrom<&[u8]>` impl: a second matching impl makes the call ambiguous.
+    #[cfg(not(feature = "signature"))]
+    {
+        trait AmbiguousIfImpl<A> {
+            fn check() {}
+        }
+        impl<T: ?Sized> AmbiguousIfImpl<()> for T {}
+        impl<T: for<'a> TryFrom<&'a [u8]>> AmbiguousIfImpl<u8> for T {}
+        <blincs::Signature as AmbiguousIfImpl<_>>::check();
+    }
+}

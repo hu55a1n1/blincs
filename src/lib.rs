@@ -54,6 +54,42 @@
 //! # }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
+//!
+//! Enable Cargo feature **`signature`** (off by default) for the RustCrypto `signature` 3.0 traits.
+//! The feature gives `Verifier<Signature>` for `VerifyingKey` and `SignatureEncoding` for
+//! `Signature`, also in `#![no_std]` builds. Together with `std`, it gives
+//! `RandomizedSigner<Signature>` for `SigningKey`. The same feature adds `TryFrom<&[u8]>` for
+//! `Signature`. Method-call syntax on a concrete `VerifyingKey` selects the inherent `verify`, which
+//! returns `Result<(), InvalidSignature>`. Generic code bound on `Verifier` selects the trait method,
+//! and concrete code selects it with `Verifier::verify(&vk, message, &signature)`.
+//!
+//! `RandomizedSigner` for `SigningKey` takes `opt_rand` from the caller's RNG and runs outside
+//! `Randomness`; read `SECURITY.md` before use. Cargo takes the union of features across a build:
+//! `signature` from one dependent and `std` from another give this impl to the whole build.
+//!
+//! ```
+//! # #[cfg(all(feature = "std", feature = "signature"))]
+//! # {
+//! use signature::{RandomizedSigner, SignatureEncoding, Verifier, rand_core::CryptoRng};
+//!
+//! fn sign_and_check<K, V, S>(key: &K, vk: &V, rng: &mut impl CryptoRng, message: &[u8]) -> Result<S, signature::Error>
+//! where
+//!     K: RandomizedSigner<S>,
+//!     V: Verifier<S>,
+//!     S: SignatureEncoding,
+//! {
+//!     let signature: S = key.try_sign_with_rng(rng, message)?;
+//!     vk.verify(message, &signature)?;
+//!     let bytes = signature.to_bytes();
+//!     let decoded = S::try_from(bytes.as_ref()).map_err(|_| signature::Error::new())?;
+//!     vk.verify(message, &decoded)?;
+//!     Ok(decoded)
+//! }
+//! # fn with_blincs_types(key: &blincs::SigningKey, rng: &mut impl CryptoRng) -> Result<blincs::Signature, signature::Error> {
+//! #     sign_and_check(key, &key.verifying_key(), rng, b"hello, world")
+//! # }
+//! # }
+//! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -141,6 +177,44 @@ impl AsRef<[u8]> for Signature {
     #[inline]
     fn as_ref(&self) -> &[u8] {
         &self.0
+    }
+}
+
+/// Available with Cargo feature `signature`. Construct a `Signature` from a slice of exactly
+/// 6,656 bytes. The conversion checks the length only, as [`Signature::from_bytes`] does.
+#[cfg(feature = "signature")]
+impl TryFrom<&[u8]> for Signature {
+    type Error = signature::Error;
+
+    #[inline]
+    fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
+        <&[u8; SIGNATURE_LEN]>::try_from(bytes).map(Self::from_bytes).map_err(|_| signature::Error::new())
+    }
+}
+
+/// Available with Cargo feature `signature`. Return the exact 6,656-byte wire encoding by value.
+#[cfg(feature = "signature")]
+impl From<Signature> for [u8; SIGNATURE_LEN] {
+    #[inline]
+    fn from(signature: Signature) -> Self {
+        signature.0
+    }
+}
+
+/// Available with Cargo feature `signature`. RustCrypto `signature::SignatureEncoding` with the
+/// fixed 6,656-byte wire encoding as `Repr`. `to_bytes` returns 6,656 bytes by value.
+#[cfg(feature = "signature")]
+impl signature::SignatureEncoding for Signature {
+    type Repr = [u8; SIGNATURE_LEN];
+
+    #[inline]
+    fn to_bytes(&self) -> Self::Repr {
+        self.0
+    }
+
+    #[inline]
+    fn encoded_len(&self) -> usize {
+        SIGNATURE_LEN
     }
 }
 
@@ -246,6 +320,15 @@ impl VerifyingKey {
         feed_message: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), M>,
     ) -> Result<(), StreamVerifyError<R, M>> {
         blincs_verify::VerifyingKey::from_bytes(&self.bytes).verify_streaming(read_exact, feed_message)
+    }
+}
+
+/// Available with Cargo feature `signature`. RustCrypto `signature::Verifier` over an in-memory
+/// message. It returns `Ok(())` exactly when [`VerifyingKey::verify_bytes`] returns `Ok(())`.
+#[cfg(feature = "signature")]
+impl signature::Verifier<Signature> for VerifyingKey {
+    fn verify(&self, msg: &[u8], signature: &Signature) -> Result<(), signature::Error> {
+        self.verify_bytes(msg, &signature.0).map_err(|InvalidSignature| signature::Error::new())
     }
 }
 
@@ -406,7 +489,7 @@ impl SigningKey {
         Ok(self.sign_from_r_x(&r, &x))
     }
 
-    #[cfg(test)]
+    #[cfg(any(test, feature = "signature"))]
     pub(crate) fn sign_with_opt_rand(&self, opt_rand: &[u8; 32], message: &[u8]) -> Signature {
         let (r, _, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.vk, opt_rand, message);
         self.sign_from_r_x(&r, &x)
@@ -425,6 +508,57 @@ impl SigningKey {
         out[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
         let val0 = fors_sign_host(&self.sk, &self.vk, coords.j, &sel.fors_idx, out);
         sign_hypertree_host(&self.sk, &self.vk, &self.top_cache, coords, &val0, out);
+    }
+}
+
+/// Available with Cargo features `signature` and `std`.
+///
+/// This impl is a caller-randomness signing path. It takes 32 bytes from `rng` in one
+/// `try_fill_bytes` call and uses them as `opt_rand`. The path runs outside [`Randomness`]
+/// (per-call OS CSPRNG draw, state file, ratchet, `D_msg` mix). [`SigningKey::sign`] draws
+/// `opt_rand` inside the library and is the recommended path for a host.
+///
+/// - **What stays:** the specification states that unforgeability holds when `opt_rand` has low
+///   entropy or repeats (Section 7.1), because the secret `sk_prf` keys the derivation of
+///   `K_salt`. This statement is for a fault-free signer.
+/// - **Caller duties:** supply 32 fresh, unguessable bytes from a 256-bit-strength cryptographic
+///   RBG on every call, and a complete fill for each `Ok(())`. Prefer an RNG that reads the OS
+///   source on each call. Reseed a user-space RNG with copied state after `fork()` and after a VM
+///   snapshot restore.
+/// - **Conformance tests only:** a fixed RNG, an RNG with a fixed or known seed, or a repeating
+///   RNG (BLINCS specification, Requirement R2 and Algorithm 3). Equal `opt_rand` and equal
+///   message give an equal signature.
+///
+/// `SECURITY.md` ("Randomness and OS RNG failure") is the full statement.
+///
+/// # Errors
+///
+/// `try_sign_with_rng` returns `Err` when the RNG returns an error. It then uses zero bytes of the
+/// buffer and makes zero use of the secret key. Treat the `Err` as fatal for this signer.
+///
+/// # Panics
+///
+/// **Crash-Only contract:** as in [`SigningKey::sign`], signing panics immediately on a cache C1/C3
+/// mismatch, a `glitch-hardening` pass mismatch, or a pre-release `verify_core` mismatch. Build
+/// production signers with `panic = "abort"` and keep signing outside `catch_unwind`. The contract
+/// also covers the blanket `RandomizedSignerMut` and `AsyncRandomizedSigner` impls.
+///
+/// `sign_with_rng` takes an infallible RNG. A fallible source behind `rand_core::UnwrapErr` panics
+/// inside the adapter, before any use of the secret key. For fail-stop behavior on an RNG error,
+/// build with `panic = "abort"` and call `sign_with_rng` with `UnwrapErr`.
+///
+/// The function behind this impl stays crate-private:
+///
+/// ```compile_fail
+/// let key = blincs::SigningKey::from_seed(&[0u8; blincs::SEED_LEN]);
+/// let _ = key.sign_with_opt_rand(&[0u8; 32], b"message");
+/// ```
+#[cfg(all(feature = "std", feature = "signature"))]
+impl signature::RandomizedSigner<Signature> for SigningKey {
+    fn try_sign_with_rng<R: signature::rand_core::TryCryptoRng + ?Sized>(&self, rng: &mut R, msg: &[u8]) -> Result<Signature, signature::Error> {
+        let mut opt_rand = [0u8; 32];
+        rng.try_fill_bytes(&mut opt_rand).map_err(|_| signature::Error::new())?;
+        Ok(self.sign_with_opt_rand(&opt_rand, msg))
     }
 }
 

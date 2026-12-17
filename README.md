@@ -54,6 +54,40 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## RustCrypto `signature` Traits
+
+```toml
+[dependencies]
+blincs = { version = "0.1", features = ["signature"] }
+signature = "3"
+```
+
+`blincs` enables the `rand_core` feature of `signature` for the build.
+
+Opt-in Cargo feature `signature` gives `Verifier<Signature>` for `VerifyingKey`, `SignatureEncoding` for `Signature` and, together with `std`, `RandomizedSigner<Signature>` for `SigningKey`.
+
+`RandomizedSigner` takes `opt_rand` from the caller's RNG and runs outside `Randomness`. `SigningKey::sign` with `Randomness` (Quick Start) is the recommended host path. Read the "Randomness and OS RNG failure" bullet of [`SECURITY.md`](SECURITY.md) before use; it also covers Cargo feature unification.
+
+```rust
+use signature::{RandomizedSigner, SignatureEncoding, Verifier, rand_core::CryptoRng};
+
+fn sign_and_check<K, V, S>(key: &K, vk: &V, rng: &mut impl CryptoRng, message: &[u8]) -> Result<S, signature::Error>
+where
+    K: RandomizedSigner<S>,
+    V: Verifier<S>,
+    S: SignatureEncoding,
+{
+    let signature: S = key.try_sign_with_rng(rng, message)?;
+    vk.verify(message, &signature)?;
+    let bytes = signature.to_bytes();
+    let decoded = S::try_from(bytes.as_ref()).map_err(|_| signature::Error::new())?;
+    vk.verify(message, &decoded)?;
+    Ok(decoded)
+}
+```
+
+Method-call syntax on a concrete `VerifyingKey` selects the inherent `verify`, which returns `Result<(), InvalidSignature>`. Generic code bound on `V: Verifier<S>` selects the trait method, and concrete code selects it with `Verifier::verify(&vk, message, &signature)`.
+
 ## Runtime Profile & Platforms
 
 - **Memory:** Host `SigningKey` keeps a `512 KiB` rebuildable layer-2 Merkle cache (`TopCache`, `h = 0..=14`) plus reusable thread-local scratch. `VerifyingKey::verify` and `crates/blincs-verify` are stack-only (`0 B` heap, `0 B` lookup tables). `#![no_std]` `CompactSigningKey` uses `0 B` heap and a `4 KiB` external Flash cache.

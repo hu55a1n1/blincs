@@ -10,6 +10,7 @@ Changes to `blincs` and `blincs-verify` (pre-1.0).
 - Windows `std` support with `BCryptGenRandom` and rejection of reparse points for the randomness state file.
 - Standalone `#![no_std]` zero-alloc `blincs-verify` crate, independent pure-Python reference oracle (`reference/blincs.py`), and canonical test vectors (`test_vectors/`).
 - Opt-in `glitch-hardening` dual-pass signing check and fail-closed pre-release `verify_core` self-verification.
+- Opt-in Cargo feature `signature`: RustCrypto `signature` 3.0 trait impls (`Verifier<Signature>` for `VerifyingKey`, `SignatureEncoding` for `Signature`, and with `std` `RandomizedSigner<Signature>` for `SigningKey`, a caller-randomness signing path outside `Randomness`), plus `TryFrom<&[u8]>` for `Signature` under the same feature.
 
 ### Changed
 - Standardized scheme naming on **BLINCS** across crate metadata, docs, and diagnostics.

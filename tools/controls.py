@@ -167,6 +167,38 @@ CONTROLS = [
         "canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives",
         ["-p", "blincs-verify"],
     ),
+    (
+        "signature::Verifier::verify enforces the verify_bytes() result",
+        "src/lib.rs",
+        "        self.verify_bytes(msg, &signature.0).map_err(|InvalidSignature| signature::Error::new())",
+        "        let _ = (msg, signature);\n        Ok(())",
+        "signature_traits_match_kat_with_one_32_byte_draw",
+        ["--features", "signature"],
+    ),
+    (
+        "RandomizedSigner::try_sign_with_rng returns Err on RNG failure",
+        "src/lib.rs",
+        "        rng.try_fill_bytes(&mut opt_rand).map_err(|_| signature::Error::new())?;",
+        "        let _ = rng.try_fill_bytes(&mut opt_rand);",
+        "signature_traits_rng_error_gives_err",
+        ["--features", "signature"],
+    ),
+    (
+        "RandomizedSigner::try_sign_with_rng uses the 32 RNG bytes as opt_rand",
+        "src/lib.rs",
+        "        rng.try_fill_bytes(&mut opt_rand).map_err(|_| signature::Error::new())?;",
+        "        let _ = (&rng, &mut opt_rand);",
+        "signature_traits_match_kat_with_one_32_byte_draw",
+        ["--features", "signature"],
+    ),
+    (
+        "RandomizedSigner::try_sign_with_rng returns Err on RNG failure before any use of the secret key",
+        "src/lib.rs",
+        "        rng.try_fill_bytes(&mut opt_rand).map_err(|_| signature::Error::new())?;",
+        "        let filled = rng.try_fill_bytes(&mut opt_rand);\n        let _ = self.sign_with_opt_rand(&opt_rand, msg);\n        filled.map_err(|_| signature::Error::new())?;",
+        "signature_traits_rng_error_gives_err",
+        ["--features", "signature"],
+    ),
 ]
 
 

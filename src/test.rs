@@ -625,6 +625,138 @@ fn glitch_hardening_catches_skipped_second_pass() {
     });
 }
 
+#[cfg(feature = "signature")]
+mod signature_traits {
+    use super::{extract_json_strings, hex_decode};
+    use crate::{SEED_LEN, SIGNATURE_LEN, Signature, SigningKey};
+    use core::convert::Infallible;
+    use signature::rand_core::{TryCryptoRng, TryRng};
+    use signature::{RandomizedSigner, SignatureEncoding, Verifier};
+
+    /// Returns `bytes` for exactly one 32-byte `try_fill_bytes` call and panics on each other RNG call.
+    struct FixedRng {
+        bytes: [u8; 32],
+        calls: usize,
+    }
+
+    impl TryRng for FixedRng {
+        type Error = Infallible;
+
+        fn try_next_u32(&mut self) -> Result<u32, Infallible> {
+            panic!("the trait path must draw with try_fill_bytes only");
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, Infallible> {
+            panic!("the trait path must draw with try_fill_bytes only");
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), Infallible> {
+            assert_eq!(dst.len(), 32, "the trait path must draw exactly 32 bytes");
+            assert_eq!(self.calls, 0, "the trait path must draw exactly one time");
+            dst.copy_from_slice(&self.bytes);
+            self.calls += 1;
+            Ok(())
+        }
+    }
+
+    impl TryCryptoRng for FixedRng {}
+
+    /// Writes `partial` bytes of `0xA5`, then returns an error.
+    struct FailingRng {
+        partial: usize,
+        calls: usize,
+    }
+
+    impl TryRng for FailingRng {
+        type Error = core::fmt::Error;
+
+        fn try_next_u32(&mut self) -> Result<u32, core::fmt::Error> {
+            panic!("the trait path must draw with try_fill_bytes only");
+        }
+
+        fn try_next_u64(&mut self) -> Result<u64, core::fmt::Error> {
+            panic!("the trait path must draw with try_fill_bytes only");
+        }
+
+        fn try_fill_bytes(&mut self, dst: &mut [u8]) -> Result<(), core::fmt::Error> {
+            dst[..self.partial].fill(0xA5);
+            self.calls += 1;
+            Err(core::fmt::Error)
+        }
+    }
+
+    impl TryCryptoRng for FailingRng {}
+
+    #[test]
+    fn signature_traits_match_kat_with_one_32_byte_draw() {
+        let kat = include_str!("../test_vectors/blincs_v2_kat.json");
+        let kp_seed: [u8; SEED_LEN] = hex_decode(extract_json_strings(kat, "keypair_seed")[0]).try_into().unwrap();
+        let msgs = extract_json_strings(kat, "msg_hex");
+        let opts = extract_json_strings(kat, "opt_rand");
+        let sigs = extract_json_strings(kat, "sig_hex");
+        assert_eq!(msgs.len(), 3);
+
+        let key = SigningKey::from_seed(&kp_seed);
+        let vk = key.verifying_key();
+
+        for i in 0..3 {
+            let msg = hex_decode(msgs[i]);
+            let opt: [u8; 32] = hex_decode(opts[i]).try_into().unwrap();
+            let want_sig: [u8; SIGNATURE_LEN] = hex_decode(sigs[i]).try_into().unwrap();
+
+            let mut rng = FixedRng { bytes: opt, calls: 0 };
+            let signature: Signature = key.sign_with_rng(&mut rng, &msg);
+            assert_eq!(signature.as_bytes(), &want_sig, "RandomizedSigner mismatch on KAT vector {i}");
+            assert_eq!(rng.calls, 1, "RandomizedSigner must make exactly one try_fill_bytes call on KAT vector {i}");
+
+            if i != 0 {
+                continue;
+            }
+
+            assert!(Verifier::verify(&vk, &msg, &signature).is_ok());
+            let mut bad_sig = want_sig;
+            bad_sig[SIGNATURE_LEN - 1] ^= 0x01;
+            assert!(Verifier::verify(&vk, &msg, &Signature::from_bytes(&bad_sig)).is_err(), "Verifier must reject one flipped byte");
+            let mut bad_msg = msg.clone();
+            bad_msg.push(0);
+            assert!(Verifier::verify(&vk, &bad_msg, &signature).is_err(), "Verifier must reject one changed message");
+
+            assert_eq!(signature.to_bytes(), want_sig);
+            assert_eq!(<[u8; SIGNATURE_LEN]>::from(signature.clone()), signature.to_bytes());
+            assert_eq!(signature.encoded_len(), SIGNATURE_LEN);
+
+            let mut long = want_sig.to_vec();
+            long.push(0);
+            assert!(Signature::try_from(&want_sig[..SIGNATURE_LEN - 1]).is_err());
+            assert!(Signature::try_from(long.as_slice()).is_err());
+            assert_eq!(Signature::try_from(&want_sig[..]).expect("6,656 bytes").as_bytes(), &want_sig);
+        }
+    }
+
+    #[test]
+    fn signature_traits_rng_error_gives_err() {
+        let kat = include_str!("../test_vectors/blincs_v2_kat.json");
+        let kp_seed: [u8; SEED_LEN] = hex_decode(extract_json_strings(kat, "keypair_seed")[0]).try_into().unwrap();
+        // Trap key: `vk` holds a wrong root, so each signing run panics on Cache Rule C1.
+        let mut key = SigningKey::from_seed(&kp_seed);
+        let mut bad_root = *key.vk.root();
+        bad_root[0] ^= 0xFF;
+        key.vk = crate::VerifyingKey::from_parts(kp_seed[32..].try_into().unwrap(), bad_root);
+
+        let armed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _: Signature = key.sign_with_rng(&mut FixedRng { bytes: [0u8; 32], calls: 0 }, b"message");
+        }));
+        assert!(armed.is_err(), "the trap key must panic when the trait path signs");
+
+        for partial in [0, 16] {
+            let mut rng = FailingRng { partial, calls: 0 };
+            let result: Result<Signature, signature::Error> = key.try_sign_with_rng(&mut rng, b"message");
+            assert!(result.is_err(), "an RNG error after {partial} filled bytes must give Err before any signing run");
+            assert_eq!(rng.calls, 1, "an RNG error must give zero retries");
+        }
+    }
+}
+
 #[cfg(not(target_arch = "arm"))]
 #[test]
 fn wots_mt_unrank_active_matches_wots_mt_unrank_exhaustive() {

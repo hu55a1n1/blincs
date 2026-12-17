@@ -27,3 +27,15 @@ who = "John Servil <johnservil@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.20.0+5d7c17810c5c5d1cd4ccf6d8df2e6f29d504d822"
 notes = "Single-file version constant crate published from servil-software-factory/BLAKE3@4fd4930a (tag v0.20.0+blake3-fe0acd928abee9e8997d74321e5a7ed944fb6a87e2ded43b677803d089d38ac1); #![no_std], zero unsafe, zero dependencies."
+
+[[audits.rand_core]]
+who = "Shoaib Ahmed <hu55a1n1@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "0.10.1"
+notes = "Agent-assisted full read (Claude, directed by the PR author) of the unpacked crates.io .crate, SHA-256 63b8176103e19a2643978565ca18b50549f6101881c443590420e4dc998a3c69 (equal to the Cargo.lock checksum): 19 files, 2053 lines. #![no_std], zero unsafe, zero build script, zero proc macro, zero FFI or I/O, zero OS entropy source. RNG trait definitions and pure helper code. Zero dependencies, zero Cargo features."
+
+[[audits.signature]]
+who = "Shoaib Ahmed <hu55a1n1@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "3.0.0"
+notes = "Agent-assisted full read (Claude, directed by the PR author) of the unpacked crates.io .crate, SHA-256 28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5 (equal to the Cargo.lock checksum): 15 files, 1572 lines. #![no_std], #![forbid(unsafe_code)], zero unsafe, zero build script, zero proc macro, zero FFI or I/O. Trait definitions, the opaque `Error` struct and forwarding blanket impls; provided methods call `expect`. One dependency in this build (rand_core 0.10.1). Enabled features: rand_core; alloc and digest are off."

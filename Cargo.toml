@@ -44,10 +44,20 @@ std = ["blincs-verify/std"]
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
+# Opt-in RustCrypto `signature` 3.0 trait impls: `Verifier` and `SignatureEncoding` (also `#![no_std]`),
+# `RandomizedSigner` for `SigningKey` (with `std`).
+# `RandomizedSigner` is a caller-randomness signing path outside `Randomness`; read SECURITY.md before use.
+# Adds the crates `signature` and `rand_core`; the default build depends on `blake3-servil-core` only.
+signature = ["dep:signature"]
+
+[package.metadata.docs.rs]
+features = ["signature"]
 
 [dependencies]
 blake3-servil-core = { version = "=0.20.0", default-features = false }
 blincs-verify = { version = "=0.1.0", path = "crates/blincs-verify" }
+# `~3.0`: the `signature` README states that breaking changes to its `rand_core` feature come with a minor version bump.
+signature = { version = "~3.0", default-features = false, features = ["rand_core"], optional = true }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]
