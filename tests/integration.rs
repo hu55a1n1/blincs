@@ -32,7 +32,7 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     let reloaded = Signet::from_seed(sk.seed());
     assert_eq!(reloaded.id(), id);
 
-    let msg = b"integration test message for BLINCS-128 (SLINCS-128[BLAKE3])";
+    let msg = b"integration test message for BLINCS (SLINCS-128[BLAKE3])";
     let sig = reloaded.imprint(&rng, msg);
     assert_eq!(id.verify(msg, &sig), Ok(()));
     assert_eq!(id.verify(b"different", &sig), Err(InvalidImprint));

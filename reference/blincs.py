@@ -538,7 +538,7 @@ def self_test():
 
     kp_seed = bytes(range(0x00, 0x20)) + bytes(range(0x40, 0x60))
     SK_w, P_w = struct.unpack("<8I", kp_seed[:32]), struct.unpack("<8I", kp_seed[32:])
-    msg = b"BLINCS-128 next-gen test message (<= 64 B single block)"
+    msg = b"BLINCS test message (<= 64 B single block)"
     opt = bytes(range(0x80, 0xA0))
     R = derive_R(derive_sk_prf(SK_w, kp_seed[32:]), opt, msg)
     _, ht_idx, _, _ = h_msg(P_w, R, msg)

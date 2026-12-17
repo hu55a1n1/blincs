@@ -105,13 +105,13 @@ def main():
         run("nextest", ["cargo", "nextest", "run", "--workspace", *patch_args])
         run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", *patch_args])
         run(
-            "no_std unit tests (-D warnings)",
-            ["cargo", "test", "--no-default-features", "--lib", *patch_args],
+            "no_std behavioral tests (-D warnings)",
+            ["cargo", "test", "--no-default-features", "--test", "no_std_compact", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings"},
         )
         run(
-            "no_std unit tests (glitch-hardening, -D warnings)",
-            ["cargo", "test", "--no-default-features", "--features", "glitch-hardening", "--lib", *patch_args],
+            "no_std behavioral tests (glitch-hardening, -D warnings)",
+            ["cargo", "test", "--no-default-features", "--features", "glitch-hardening", "--test", "no_std_compact", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings"},
         )
         run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])

@@ -191,6 +191,7 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
 
     let verify_id = blincs_verify::SignetId::from_bytes(&want_pk);
     let neg_offsets: [usize; 22] = [0, 15, 31, 32, 47, 48, 223, 224, 1500, 3103, 3104, 4127, 4128, 4255, 4256, 5279, 5280, 5407, 5408, 6431, 6432, 6655];
+    let mut neg_checked = 0usize;
 
     for i in 0..3 {
         let msg = hex_decode(msgs[i]);
@@ -213,13 +214,16 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
             let mut bad = want_sig;
             bad[off] ^= 0x01;
             assert_eq!(host.id().verify_bytes(&msg, &bad), Err(InvalidImprint));
+            neg_checked += 1;
         }
         let mut bad_pk = want_pk;
         bad_pk[0] ^= 0x01;
         assert_eq!(SignetId::from_bytes(&bad_pk).verify(&msg, &host_sig), Err(InvalidImprint));
+        neg_checked += 1;
         let mut bad_root = want_pk;
         bad_root[32] ^= 0x01;
         assert_eq!(SignetId::from_bytes(&bad_root).verify(&msg, &host_sig), Err(InvalidImprint));
+        neg_checked += 1;
         let bad_msg = if msg.is_empty() {
             vec![0u8]
         } else {
@@ -228,7 +232,18 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
             m
         };
         assert_eq!(host.id().verify(&bad_msg, &host_sig), Err(InvalidImprint));
+        neg_checked += 1;
+        let mut pk_plus = want_pk.to_vec();
+        pk_plus.push(0);
+        let mut sig_plus = want_sig.to_vec();
+        sig_plus.push(0);
+        assert!(SignetId::try_from(&want_pk[..SIGNET_ID_LEN - 1]).is_err());
+        assert!(SignetId::try_from(pk_plus.as_slice()).is_err());
+        assert!(Imprint::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
+        assert!(Imprint::try_from(sig_plus.as_slice()).is_err());
+        neg_checked += 4;
     }
+    assert_eq!(neg_checked, 87);
 }
 
 #[test]
@@ -250,7 +265,7 @@ fn exhaustive_negative_tamper_and_cache_rules() {
     let seed = test_seed(7);
     let host = Signet::from_seed(&seed);
     let id = host.id();
-    let msg = b"BLINCS-128 nextgen tamper and cache integrity payload";
+    let msg = b"BLINCS tamper and cache integrity payload";
     let opt = test_opt_rand(99);
     let sig = host.imprint_with_opt_rand(&opt, msg);
 
