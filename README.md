@@ -6,9 +6,9 @@ This repository implements **BLINCS** in Rust. **SLINCS** is a framework for sta
 
 | Rust type | Protocol object | Size |
 |---|---|---|
-| `Signet` | Signing key (derived from `sk_seed \|\| P`) | 64-byte seed |
-| `SignetId` | Verifying key (`VK = P \|\| root`) | 48 bytes |
-| `Imprint` | Signature | 6,656 bytes |
+| `SigningKey` | Signing key (derived from `sk_seed \|\| P`) | 64-byte seed |
+| `VerifyingKey` | Verifying key (`VK = P \|\| root`) | 48 bytes |
+| `Signature` | Signature | 6,656 bytes |
 
 ## Quick Start
 
@@ -18,7 +18,7 @@ A signing host keeps **two separate private files**:
 
 ```rust
 use std::io::ErrorKind;
-use blincs::{IMPRINT_LEN, Imprint, Randomness, SEED_LEN, SIGNET_ID_LEN, Signet, SignetId};
+use blincs::{Randomness, SEED_LEN, SIGNATURE_LEN, Signature, SigningKey, VERIFYING_KEY_LEN, VerifyingKey};
 
 fn open_randomness(path: &str) -> std::io::Result<Randomness> {
     match Randomness::create(path) {
@@ -32,32 +32,32 @@ fn open_randomness(path: &str) -> std::io::Result<Randomness> {
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rng = open_randomness("/var/lib/myapp/blincs.salt")?;
 
-    // First-time key generation: persist `saved_seed` privately, distribute `pinned_id`.
-    let publisher = Signet::generate(&rng);
+    // First-time key generation: persist `saved_seed` privately, distribute `pinned_vk`.
+    let publisher = SigningKey::generate(&rng);
     let saved_seed: [u8; SEED_LEN] = *publisher.seed();
-    let pinned_id: [u8; SIGNET_ID_LEN] = *publisher.id().as_bytes();
+    let pinned_vk: [u8; VERIFYING_KEY_LEN] = *publisher.verifying_key().as_bytes();
 
     // On restart, reload the same signing key from its 64-byte seed:
-    let publisher = Signet::from_seed(&saved_seed);
+    let publisher = SigningKey::from_seed(&saved_seed);
 
-    // Sign an in-memory message (produces a 6,656-byte Imprint):
+    // Sign an in-memory message (produces a 6,656-byte Signature):
     let message = b"hello, world";
-    let wire = publisher.imprint(&rng, message).as_bytes().to_vec();
-    assert_eq!(wire.len(), IMPRINT_LEN);
+    let wire = publisher.sign(&rng, message).as_bytes().to_vec();
+    assert_eq!(wire.len(), SIGNATURE_LEN);
 
-    // Verify against an expected SignetId obtained from a pinned or authenticated channel:
-    let expected = SignetId::from_bytes(&pinned_id);
-    let wire_arr: &[u8; IMPRINT_LEN] = wire.as_slice().try_into()?;
-    let imprint = Imprint::from_bytes(wire_arr);
-    expected.verify(message, &imprint)?;
+    // Verify against an expected VerifyingKey obtained from a pinned or authenticated channel:
+    let expected = VerifyingKey::from_bytes(&pinned_vk);
+    let wire_arr: &[u8; SIGNATURE_LEN] = wire.as_slice().try_into()?;
+    let signature = Signature::from_bytes(wire_arr);
+    expected.verify(message, &signature)?;
     Ok(())
 }
 ```
 
 ## Runtime Profile & Platforms
 
-- **Memory:** Host `Signet` keeps a `512 KiB` rebuildable layer-2 Merkle cache (`TopCache`, `h = 0..=14`) plus reusable thread-local scratch. `SignetId::verify` and `crates/blincs-verify` are stack-only (`0 B` heap, `0 B` lookup tables). `#![no_std]` `CompactSignet` uses `0 B` heap and a `4 KiB` external Flash cache.
-- **Streaming & `#![no_std]`:** `Signet::imprint_with` calls the message closure twice and returns `Err(ImprintError::StreamChanged)` if the stream changes between passes; `SignetId::verify_with` and `crates/blincs-verify` (`#![forbid(unsafe_code)]`) verify in one forward pass (`SignetId::verify_streaming` needs `0 B` signature buffer).
+- **Memory:** Host `SigningKey` keeps a `512 KiB` rebuildable layer-2 Merkle cache (`TopCache`, `h = 0..=14`) plus reusable thread-local scratch. `VerifyingKey::verify` and `crates/blincs-verify` are stack-only (`0 B` heap, `0 B` lookup tables). `#![no_std]` `CompactSigningKey` uses `0 B` heap and a `4 KiB` external Flash cache.
+- **Streaming & `#![no_std]`:** `SigningKey::sign_with` calls the message closure twice and returns `Err(SignError::StreamChanged)` if the stream changes between passes; `VerifyingKey::verify_with` and `crates/blincs-verify` (`#![forbid(unsafe_code)]`) verify in one forward pass (`VerifyingKey::verify_streaming` needs `0 B` signature buffer).
 - **Platforms:** Host (`std`): Linux (`x86_64`, `aarch64`, `riscv64`), macOS (`aarch64`), Windows (`x86_64`). `#![no_std]`: bare-metal `x86_64`, `aarch64`, `riscv64`, and Arm Cortex-M33/M55 (`thumbv8m.main-none-eabi{,hf}`).
 - **Signing budget & fault hardening:** Rotate each key within **10^9 (one billion) signatures** across all replicas, and see [`SECURITY.md`](SECURITY.md) for randomness, `glitch-hardening`, and crash-only rules.
 

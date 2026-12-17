@@ -410,7 +410,7 @@ impl Randomness {
         out
     }
 
-    /// Draw a fresh 32-byte per-imprint `opt_rand` by mixing fresh OS cryptographic randomness
+    /// Draw a fresh 32-byte per-signature `opt_rand` by mixing fresh OS cryptographic randomness
     /// into the fast-key-erasure ratcheting `run_key`. Panics fail-closed if the OS RNG fails.
     pub(crate) fn draw(&self) -> [u8; 32] {
         self.draw_with_os(read_os_randomness())
@@ -426,7 +426,7 @@ impl Randomness {
     }
 
     /// Draw an indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`) for
-    /// [`crate::Signet::generate`], mixing 64 fresh OS bytes into the ratcheting `keygen_key`.
+    /// [`crate::SigningKey::generate`], mixing 64 fresh OS bytes into the ratcheting `keygen_key`.
     /// Panics fail-closed if the OS RNG fails.
     pub(crate) fn draw_for_keygen_64(&self) -> [u8; 64] {
         let os_a = read_os_randomness().expect("BLINCS: OS cryptographic randomness failed");

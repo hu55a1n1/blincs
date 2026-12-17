@@ -8,14 +8,14 @@
 QUALITY.md              Verification layers, Causal Testing, and reproduction commands
 SECURITY.md             Threat model, operational boundaries, and verified KAT digests
 src/
-  lib.rs                Public API (Signet, SignetId, Imprint, Sink, InvalidImprint, VerifyError, ImprintError)
+  lib.rs                Public API (SigningKey, VerifyingKey, Signature, Sink, InvalidSignature, VerifyError, SignError)
   params.rs             Suite constants (SLINCS-128[BLAKE3]), 12 counter-tweak domains (0x1..=0xC), SecretKey, PublicKey
   engine.rs             Internal BLAKE3 engine wrapping blake3-servil-core counter-tweak primitives
   coding.rs             Zero-table WOTS-MT (w=5, L=64, S=89) combinadic unranking and selector codec
   content.rs            Raw keyed-BLAKE3 message hashing (K_MSG, H_MSG, H_MSG_FIN) for slices & streaming Sink
   few_time.rs           16×2^11 FORS forest signer (silicon-tuned host + 4-leaf compact) and 4-ary QuadFold16
   one_time.rs           3-layer [8,8,14] hypertree, 512 KiB host TopCache (h=0..=14), ping-pong verify_core
-  compact.rs            Zero-allocation #![no_std] CompactSignet (4 KiB Flash cache h=7..=14)
+  compact.rs            Zero-allocation #![no_std] CompactSigningKey (4 KiB Flash cache h=7..=14)
   randomness.rs         Atomic 32-byte state file (create, initialize), OS CSPRNG FFI, and fast-key-erasure ratcheting opt_rand
   test.rs               Domain separation, host/compact KAT parity, tamper, streaming and low-stack path equivalence
 crates/
@@ -42,7 +42,7 @@ audits/                 Unedited cross-family review reports
 - **Crash-only:** zero explicit `Drop` implementations and no shutdown hooks; verification uses only stack buffers (zero heap allocation, zero lookup tables).
 - **Minimal audited `unsafe` / zero third-party deps:** root `blincs` enforces `#![deny(unsafe_code)]` (allowing only the audited Linux `getrandom(2)` / macOS `getentropy(2)` / Windows `BCryptGenRandom` FFI wrapper in `src/randomness.rs`), while `crates/blincs-verify` enforces `#![forbid(unsafe_code)]`, with `[workspace.lints]` denying `unused_must_use`, `unreachable_patterns`, and `clippy::correctness`. Neither crate has any third-party dependencies beyond `blake3-servil-core`.
 - **Causal Testing (SSF Manual Ch. 2):** deterministic `RED -> GREEN` split checks via [`cargo-causal`](https://github.com/servil-software-factory/cargo-causal) plus single-round cross-family AI semantic fault planting (Rule 2) and handcrafted planted-fault controls (`tools/controls.py`). Declare a `Causal-Mode:` commit trailer (or PR-body line) when a commit is not a standard bug fix (`fix`, `api`, `perf`, `refactor`).
-- **Terminology:** the algorithm is **BLINCS** (`SLINCS-128[BLAKE3]`, rev `2026-12-10-r2`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`Signet`** / **`CompactSignet`** (signing key), **`SignetId`** (48-byte verifying key `P || root`), **`Imprint`** (6,656-byte signature), **`Sink`**, and **`Randomness`**.
+- **Terminology:** the algorithm is **BLINCS** (`SLINCS-128[BLAKE3]`, rev `2026-12-10-r2`); the crates are **`blincs`** and **`blincs-verify`**; the Rust types are **`SigningKey`** / **`CompactSigningKey`** (signing key), **`VerifyingKey`** (48-byte verifying key `P || root`), **`Signature`** (6,656-byte signature), **`Sink`**, and **`Randomness`**.
 - **Two hashes:** whenever recording or checking a file digest, record both SHA-256 and BLAKE3.
 - **Measurement:** time changes with `bench/` or [`bench-sigs`](https://github.com/servil-software-factory/bench-sigs) (`clocks`: wall time, core cycles, clock speed, empirical p99 Sign, and background load together) on quiet dedicated hardware.
 

@@ -10,12 +10,12 @@
 //! PRF blocks; upper XOF bytes are never read, native 4-lane Cortex-M55 MVE alignment) through an
 //! `11`-slot (`176 B` pending slots + `16 B` root) Merkle accumulator.
 
-use crate::SignetId;
+use crate::VerifyingKey;
 use crate::compact::MerkleStack;
 use crate::engine::{Dispatch, HashEngine};
 #[cfg(feature = "std")]
 use crate::params::FORS_T;
-use crate::params::{FORS_A, FORS_K, FORS_QUADS_PER_TREE, FORS_RECORD_LEN, IMPRINT_LEN, N, SecretKey, WIRE_FORS_OFF, t_fors_leaf, t_fors_node};
+use crate::params::{FORS_A, FORS_K, FORS_QUADS_PER_TREE, FORS_RECORD_LEN, N, SIGNATURE_LEN, SecretKey, WIRE_FORS_OFF, t_fors_leaf, t_fors_node};
 #[cfg(feature = "std")]
 use std::cell::RefCell;
 
@@ -72,9 +72,9 @@ impl ForsTreeScratch {
 /// Host FORS signing over all `32,768` leaves, writing the 16 contiguous `192 B` FORS wire
 /// records directly into `out[32..3104)` and returning `val_0 = QuadFold16(roots)`.
 #[cfg(feature = "std")]
-pub(crate) fn fors_sign_host(sk: &SecretKey, id: &SignetId, j: u32, fors_idx: &[u16; FORS_K], out: &mut [u8; IMPRINT_LEN]) -> [u8; N] {
-    let pub_bulk = id.engine(Dispatch::Bulk);
-    let pub_oc = id.engine(Dispatch::OnCore);
+pub(crate) fn fors_sign_host(sk: &SecretKey, vk: &VerifyingKey, j: u32, fors_idx: &[u16; FORS_K], out: &mut [u8; SIGNATURE_LEN]) -> [u8; N] {
+    let pub_bulk = vk.engine(Dispatch::Bulk);
+    let pub_oc = vk.engine(Dispatch::OnCore);
     let mut roots = [[0u8; N]; FORS_K];
 
     ForsTreeScratch::with(|sc| {
@@ -158,12 +158,12 @@ pub(crate) fn fors_sign_host(sk: &SecretKey, id: &SignetId, j: u32, fors_idx: &[
     fold_fors_quad(&pub_oc, j, &roots)
 }
 
-/// Zero-allocation `#![no_std]` FORS signing for [`crate::CompactSignet`]: streams each of the 16
+/// Zero-allocation `#![no_std]` FORS signing for [`crate::CompactSigningKey`]: streams each of the 16
 /// `2,048`-leaf trees in 4-leaf mini-batches (`2 x 32 B` folded Dual PRF blocks; upper XOF bytes
 /// are never read) through an `11`-slot (`176 B`) Merkle stack, writing the 16 contiguous `192 B`
 /// records directly into `out`.
-pub(crate) fn fors_sign_compact(sk: &SecretKey, id: &SignetId, j: u32, fors_idx: &[u16; FORS_K], out: &mut [u8; IMPRINT_LEN]) -> [u8; N] {
-    let pub_eng = id.engine(Dispatch::OnCore);
+pub(crate) fn fors_sign_compact(sk: &SecretKey, vk: &VerifyingKey, j: u32, fors_idx: &[u16; FORS_K], out: &mut [u8; SIGNATURE_LEN]) -> [u8; N] {
+    let pub_eng = vk.engine(Dispatch::OnCore);
     let mut roots = [[0u8; N]; FORS_K];
 
     for (i, &target_u16) in fors_idx.iter().enumerate() {

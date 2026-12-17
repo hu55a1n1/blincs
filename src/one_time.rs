@@ -3,7 +3,7 @@
 //! wire packing, and zero-copy 4-wave ping-pong verification for BLINCS (`SLINCS-128[BLAKE3]`).
 
 #[cfg(feature = "std")]
-use crate::SignetId;
+use crate::VerifyingKey;
 use crate::coding::wots_mt_unrank;
 #[cfg(not(target_arch = "arm"))]
 use crate::coding::wots_mt_unrank_active;
@@ -15,7 +15,7 @@ use crate::params::{
     H_L0, H_L1, H_L2, HOST_TOP_SLOTS, HtCoords, L0_LEAVES, L1_LEAVES, L2_LEAVES, WIRE_L0_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WOTS_LEN, ct_eq_16,
     t_ht_node, top_heap_slot,
 };
-use crate::params::{IMPRINT_LEN, N, SecretKey, WOTS_LAYER_LEN, WOTS_STEPS, t_wots_chain, t_wots_quad};
+use crate::params::{N, SIGNATURE_LEN, SecretKey, WOTS_LAYER_LEN, WOTS_STEPS, t_wots_chain, t_wots_quad};
 #[cfg(feature = "std")]
 use std::cell::RefCell;
 
@@ -343,9 +343,9 @@ fn wots_sign_host_layer(sk: &SecretKey, pub_oc: &HashEngine, layer: u8, tree: u3
 
 /// Host 3-layer hypertree signing writing L0/L1/L2 WOTS-MT signatures and auth paths directly into `out`.
 #[cfg(feature = "std")]
-pub(crate) fn sign_hypertree_host(sk: &SecretKey, id: &SignetId, top_cache: &TopCache, coords: HtCoords, val0: &[u8; N], out: &mut [u8; IMPRINT_LEN]) {
-    let pub_bulk = id.engine(Dispatch::Bulk);
-    let pub_oc = id.engine(Dispatch::OnCore);
+pub(crate) fn sign_hypertree_host(sk: &SecretKey, vk: &VerifyingKey, top_cache: &TopCache, coords: HtCoords, val0: &[u8; N], out: &mut [u8; SIGNATURE_LEN]) {
+    let pub_bulk = vk.engine(Dispatch::Bulk);
+    let pub_oc = vk.engine(Dispatch::OnCore);
 
     let val2 = WotsTileScratch::with(|sc| {
         let (l0_wots, rest) = out[WIRE_L0_WOTS_OFF..].split_at_mut(WOTS_LAYER_LEN);
@@ -358,7 +358,7 @@ pub(crate) fn sign_hypertree_host(sk: &SecretKey, id: &SignetId, top_cache: &Top
     });
 
     wots_sign_host_layer(sk, &pub_oc, 2, 0, coords.leaf[2], &val2, &mut out[WIRE_L2_WOTS_OFF..WIRE_L2_WOTS_OFF + WOTS_LAYER_LEN]);
-    let auth_l2 = top_cache.auth_verified(&pub_oc, usize::from(coords.leaf[2]), id.root());
+    let auth_l2 = top_cache.auth_verified(&pub_oc, usize::from(coords.leaf[2]), vk.root());
     out[WIRE_L2_AUTH_OFF..WIRE_L2_AUTH_OFF + H_L2 * N].copy_from_slice(auth_l2.as_flattened());
 }
 
@@ -453,7 +453,7 @@ pub(crate) fn wots_sign_capture_single(
 /// Delegates to the single-owner verifier in `blincs-verify`, injecting the host's L1D-tabled
 /// `WOTS-MT` active-bucket decoder on desktop/server builds.
 #[inline]
-pub(crate) fn verify_core(pub_eng: &HashEngine, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+pub(crate) fn verify_core(pub_eng: &HashEngine, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; SIGNATURE_LEN]) -> bool {
     #[cfg(not(target_arch = "arm"))]
     {
         blincs_verify::__internal::verify_slice_from_x_with(pub_eng.hasher(), expected_root, x, sig, wots_mt_unrank_active)

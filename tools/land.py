@@ -12,7 +12,7 @@ Runs every check required before pushing or merging:
   - cargo clippy --workspace --all-targets -- -D warnings + no_std + glitch-hardening
   - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps + no_std
   - cargo nextest run --workspace + glitch-hardening + cargo test --doc
-  - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`blincs-verify` + `no_std` `blincs` CompactSignet)
+  - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`blincs-verify` + `no_std` `blincs` CompactSigningKey)
   - planted-fault positive controls in an isolated disposable copy (tools/controls.py)
 """
 
@@ -134,12 +134,12 @@ def main():
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )
         run(
-            "bare-metal Cortex-M33 no_std build (blincs CompactSignet)",
+            "bare-metal Cortex-M33 no_std build (blincs CompactSigningKey)",
             ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m33"},
         )
         run(
-            "bare-metal Cortex-M55 MVE no_std build (blincs CompactSignet)",
+            "bare-metal Cortex-M55 MVE no_std build (blincs CompactSigningKey)",
             ["cargo", "build", "--no-default-features", "--target", "thumbv8m.main-none-eabihf", "--release", *patch_args],
             extra_env={"RUSTFLAGS": "-D warnings -C target-cpu=cortex-m55"},
         )

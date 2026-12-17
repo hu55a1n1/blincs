@@ -1,23 +1,23 @@
-use blincs::{IMPRINT_LEN, InvalidImprint, Randomness, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, Signet, StreamVerifyError};
+use blincs::{InvalidSignature, Randomness, SEED_LEN, SIGNATURE_LEN, SUITE_NAME, SigningKey, StreamVerifyError, VERIFYING_KEY_LEN};
 use std::io;
 
 #[test]
-fn invalid_imprint_has_one_diagnostic_across_verifiers() {
+fn invalid_signature_has_one_diagnostic_across_verifiers() {
     for message in [
-        InvalidImprint.to_string(),
-        blincs::VerifyError::<io::Error>::InvalidImprint.to_string(),
-        blincs_verify::InvalidImprint.to_string(),
-        blincs_verify::StreamVerifyError::<io::Error>::InvalidImprint.to_string(),
+        InvalidSignature.to_string(),
+        blincs::VerifyError::<io::Error>::InvalidSignature.to_string(),
+        blincs_verify::InvalidSignature.to_string(),
+        blincs_verify::StreamVerifyError::<io::Error>::InvalidSignature.to_string(),
     ] {
-        assert_eq!(message, "invalid BLINCS imprint");
+        assert_eq!(message, "invalid BLINCS signature");
     }
 }
 
 #[test]
 fn public_api_roundtrip_and_cross_crate_verify() {
     assert_eq!(SEED_LEN, 64);
-    assert_eq!(SIGNET_ID_LEN, 48);
-    assert_eq!(IMPRINT_LEN, 6_656);
+    assert_eq!(VERIFYING_KEY_LEN, 48);
+    assert_eq!(SIGNATURE_LEN, 6_656);
     assert_eq!(SUITE_NAME, "SLINCS-128[BLAKE3]");
 
     let dir = std::env::temp_dir().join(format!("blincs_int_{}", std::process::id()));
@@ -27,21 +27,21 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     Randomness::create(&salt).unwrap();
     let rng = Randomness::initialize(&salt).unwrap();
 
-    let sk = Signet::generate(&rng);
-    let id = sk.id();
-    let reloaded = Signet::from_seed(sk.seed());
-    assert_eq!(reloaded.id(), id);
+    let sk = SigningKey::generate(&rng);
+    let vk = sk.verifying_key();
+    let reloaded = SigningKey::from_seed(sk.seed());
+    assert_eq!(reloaded.verifying_key(), vk);
 
     let msg = b"integration test message for BLINCS (SLINCS-128[BLAKE3])";
-    let sig = reloaded.imprint(&rng, msg);
-    assert_eq!(id.verify(msg, &sig), Ok(()));
-    assert_eq!(id.verify(b"different", &sig), Err(InvalidImprint));
+    let sig = reloaded.sign(&rng, msg);
+    assert_eq!(vk.verify(msg, &sig), Ok(()));
+    assert_eq!(vk.verify(b"different", &sig), Err(InvalidSignature));
 
-    // Symmetric verify_streaming on blincs::SignetId with distinct Reader vs Message error types.
+    // Symmetric verify_streaming on blincs::VerifyingKey with distinct Reader vs Message error types.
     let mut pos = 0usize;
     let raw = sig.as_bytes();
     assert_eq!(
-        id.verify_streaming(
+        vk.verify_streaming(
             |dst| {
                 dst.copy_from_slice(&raw[pos..pos + dst.len()]);
                 pos += dst.len();
@@ -54,11 +54,11 @@ fn public_api_roundtrip_and_cross_crate_verify() {
         ),
         Ok(())
     );
-    assert_eq!(pos, IMPRINT_LEN);
+    assert_eq!(pos, SIGNATURE_LEN);
     // Reader failure on salt must not invoke feed_message.
     let mut msg_called = false;
     assert_eq!(
-        id.verify_streaming(
+        vk.verify_streaming(
             |_| Err("reader-boom"),
             |_| {
                 msg_called = true;
@@ -71,7 +71,7 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     // Message failure consumes exactly the 32-byte salt.
     let mut pos2 = 0usize;
     assert_eq!(
-        id.verify_streaming(
+        vk.verify_streaming(
             |dst| {
                 dst.copy_from_slice(&raw[pos2..pos2 + dst.len()]);
                 pos2 += dst.len();
@@ -85,7 +85,7 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     // Mid-signature reader failure after message callback returns Reader(R).
     let mut pos3 = 0usize;
     assert_eq!(
-        id.verify_streaming(
+        vk.verify_streaming(
             |dst| {
                 if pos3 >= 32 {
                     return Err("mid-sig-eof");
@@ -102,13 +102,13 @@ fn public_api_roundtrip_and_cross_crate_verify() {
         Err(StreamVerifyError::Reader("mid-sig-eof"))
     );
     // verify_with normal producer error returns VerifyError::Producer.
-    assert_eq!(id.verify_with(&sig, |_| Err(99u32)), Err(blincs::VerifyError::Producer(99)));
+    assert_eq!(vk.verify_with(&sig, |_| Err(99u32)), Err(blincs::VerifyError::Producer(99)));
 
-    let standalone: blincs_verify::SignetId = id.into();
-    assert_eq!(standalone.root(), id.root());
-    assert_eq!(standalone.root(), &id.as_bytes()[32..48]);
+    let standalone: blincs_verify::VerifyingKey = vk.into();
+    assert_eq!(standalone.root(), vk.root());
+    assert_eq!(standalone.root(), &vk.as_bytes()[32..48]);
     assert_eq!(standalone.verify(msg, sig.as_bytes()), Ok(()));
-    assert_eq!(blincs::SignetId::from(standalone), id);
+    assert_eq!(blincs::VerifyingKey::from(standalone), vk);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

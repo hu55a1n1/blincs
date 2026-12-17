@@ -8,7 +8,7 @@ pub(crate) use blincs_verify::__internal::{
     WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, ct_eq_16, ct_eq_48, ht_coords,
     t_fors_leaf, t_fors_node, t_fors_quad, t_h_msg_fin, t_ht_node, t_k_msg, t_wots_chain, t_wots_quad,
 };
-pub(crate) use blincs_verify::{IMPRINT_LEN, SIGNET_ID_LEN};
+pub(crate) use blincs_verify::{SIGNATURE_LEN, VERIFYING_KEY_LEN};
 
 /// Byte length of an indivisible keypair seed (`64` bytes: `sk_seed(32) || P(32)`).
 pub const SEED_LEN: usize = 64;
@@ -24,13 +24,13 @@ pub(crate) const HYPER_BITS: usize = H_L0 + H_L1 + H_L2;
 #[cfg(feature = "std")]
 pub(crate) const HOST_TOP_SLOTS: usize = 2 * L2_LEAVES;
 
-// Embedded `CompactSignet` L2 upper binary-heap cache (`h = 7..=14`, 1-based slots `1..256`, 4 KiB).
+// Embedded `CompactSigningKey` L2 upper binary-heap cache (`h = 7..=14`, 1-based slots `1..256`, 4 KiB).
 pub(crate) const COMPACT_CACHE_MIN_H: usize = 7;
 pub(crate) const COMPACT_CACHE_SUB_LEAVES: usize = 1 << COMPACT_CACHE_MIN_H;
-/// Number of 16-byte slots in [`crate::CompactSignet`]'s indexed top-layer (`h = 7..=14`) Merkle cache
+/// Number of 16-byte slots in [`crate::CompactSigningKey`]'s indexed top-layer (`h = 7..=14`) Merkle cache
 /// (`256` slots = `4,096` bytes; slot `1` is `root`, slot `0` is unused).
 pub const TOP_CACHE_SLOTS: usize = 1 << (H_L2 - COMPACT_CACHE_MIN_H + 1);
-/// Byte length of [`crate::CompactSignet`]'s indexed top-layer Merkle cache (`4,096` bytes; slot 0 unused, slot 1 = root).
+/// Byte length of [`crate::CompactSigningKey`]'s indexed top-layer Merkle cache (`4,096` bytes; slot 0 unused, slot 1 = root).
 pub const TOP_CACHE_LEN: usize = TOP_CACHE_SLOTS * N;
 
 /// Map layer-2 node `(h, u)` (`h in 0..=14`, `u < 2^(14 - h)`) to canonical 1-based binary-heap
@@ -77,7 +77,7 @@ pub(crate) const fn t_sk_prf() -> u64 {
 }
 
 const _: () = {
-    assert!(SEED_LEN == 64 && SIGNET_ID_LEN == 48);
+    assert!(SEED_LEN == 64 && VERIFYING_KEY_LEN == 48);
     assert!(HYPER_BITS == 30 && H_L0 == 8 && H_L1 == 8 && H_L2 == 14);
     assert!(TOP_CACHE_SLOTS == 256 && TOP_CACHE_LEN == 4_096);
     assert!(top_heap_slot(H_L2, 0) == 1);
@@ -85,7 +85,7 @@ const _: () = {
     assert!(FORS_K == 16 && FORS_A == 11 && FORS_T == 2_048 && FORS_RECORD_LEN == 192 && FORS_SECTION_LEN == 3_072);
     assert!(WIRE_SALT_OFF == 0 && WIRE_FORS_OFF == 32 && WIRE_L0_WOTS_OFF == 3_104 && WIRE_L0_AUTH_OFF == 4_128);
     assert!(WIRE_L1_WOTS_OFF == 4_256 && WIRE_L1_AUTH_OFF == 5_280 && WIRE_L2_WOTS_OFF == 5_408 && WIRE_L2_AUTH_OFF == 6_432);
-    assert!(IMPRINT_LEN == 6_656);
+    assert!(SIGNATURE_LEN == 6_656);
     // Verify exact domain nibble (bits [57:54]), < 2^58, AND pairwise field disjointness across
     // the FULL bitmasks (OR over all legal values, including non-all-ones maxima like 2, 11, 14).
     const PAYLOAD_MASK: u64 = (1u64 << 54) - 1;

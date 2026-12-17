@@ -1,5 +1,5 @@
 use crate::params::{SecretKey, ct_eq_32, ensure_init};
-use crate::{ImprintError, SignetId, Sink};
+use crate::{SignError, Sink, VerifyingKey};
 use blake3_servil_core::Mode;
 #[cfg(not(feature = "std"))]
 use blake3_servil_core::convenience;
@@ -29,29 +29,29 @@ pub(crate) fn hash_message_slice(key: &[u8; 32], message: &[u8]) -> [u8; 32] {
 }
 
 /// Derive `(R, D_msg, X)` for an in-memory message slice via three-call `H_MSG` (`0x1`, raw, `0x2`).
-pub(crate) fn derive_r_x_from_slice(sk: &SecretKey, id: &SignetId, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
+pub(crate) fn derive_r_x_from_slice(sk: &SecretKey, vk: &VerifyingKey, opt_rand: &[u8; 32], message: &[u8]) -> ([u8; 32], [u8; 32], [u8; 32]) {
     let k_salt = sk.derive_k_salt(opt_rand);
     let r = hash_message_slice(&k_salt, message);
-    let k_msg = id.derive_k_msg(&r);
+    let k_msg = vk.derive_k_msg(&r);
     let d_msg = hash_message_slice(&k_msg, message);
-    let x = id.finalize_h_msg(&d_msg);
+    let x = vk.finalize_h_msg(&d_msg);
     (r, d_msg, x)
 }
 
 /// Derive `(R, D_msg, X)` for a streamed message in two passes with fail-closed pass-2 `H_SALT` recheck.
 pub(crate) fn derive_r_x_from_stream<E>(
     sk: &SecretKey,
-    id: &SignetId,
+    vk: &VerifyingKey,
     opt_rand: &[u8; 32],
     feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
-) -> Result<([u8; 32], [u8; 32], [u8; 32]), ImprintError<E>> {
+) -> Result<([u8; 32], [u8; 32], [u8; 32]), SignError<E>> {
     let k_salt = sk.derive_k_salt(opt_rand);
-    let (r, len1) = blincs_verify::__internal::hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)?;
-    let k_msg = id.derive_k_msg(&r);
-    let recheck = blincs_verify::__internal::hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(ImprintError::Producer)?;
+    let (r, len1) = blincs_verify::__internal::hash_message_with(&k_salt, &feed).map_err(SignError::Producer)?;
+    let k_msg = vk.derive_k_msg(&r);
+    let recheck = blincs_verify::__internal::hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(SignError::Producer)?;
     if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
-        return Err(ImprintError::StreamChanged);
+        return Err(SignError::StreamChanged);
     }
-    let x = id.finalize_h_msg(&recheck.digest);
+    let x = vk.finalize_h_msg(&recheck.digest);
     Ok((r, recheck.digest, x))
 }

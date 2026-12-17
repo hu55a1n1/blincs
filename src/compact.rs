@@ -1,7 +1,7 @@
-//! Zero-allocation `#![no_std]` signer (`CompactSignet`) for Cortex-M33/M55 and other
+//! Zero-allocation `#![no_std]` signer (`CompactSigningKey`) for Cortex-M33/M55 and other
 //! RAM-constrained environments (`4 KiB` Flash top-tree cache `h = 7..=14`, `16,384` top-layer leaves).
 //!
-//! Produces **bit-for-bit identical** keys and `6,656 B` signatures to host `Signet` for the
+//! Produces **bit-for-bit identical** keys and `6,656 B` signatures to host `SigningKey` for the
 //! same `(keypair_seed, opt_rand, message)`.
 
 use crate::coding::parse_selector;
@@ -9,16 +9,16 @@ use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
-    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N, SALT_LEN, SEED_LEN, SecretKey, WIRE_L0_AUTH_OFF,
+    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, L2_LEAVES, N, SALT_LEN, SEED_LEN, SIGNATURE_LEN, SecretKey, WIRE_L0_AUTH_OFF,
     WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, ct_eq_16, ensure_init, t_ht_node,
     top_heap_slot,
 };
-use crate::{ImprintError, SignetId, Sink, finalize_signed_imprint};
+use crate::{SignError, Sink, VerifyingKey, finalize_signature};
 use core::fmt;
 
 /// Streaming height-`H` binary Merkle accumulator (`16 * (H + 1)` bytes of field storage:
 /// `H` pending sibling slots plus one root node, zero heap).
-/// Shared across `CompactSignet` keygen, compact hypertree subtrees, and compact FORS trees.
+/// Shared across `CompactSigningKey` keygen, compact hypertree subtrees, and compact FORS trees.
 pub(crate) struct MerkleStack<const H: usize> {
     slots: [[u8; N]; H],
     root: [u8; N],
@@ -70,30 +70,30 @@ impl<const H: usize> MerkleStack<H> {
 ///
 /// Key generation streams all `16,384` top-layer leaves through a 14-slot (`224 B` pending slots +
 /// `16 B` root) Merkle accumulator, optionally writing the `255` upper internal nodes (`h = 7..=14`,
-/// `4 KiB`) to external Flash via [`CompactSignet::from_seed_with_cache_writer`]. Signing recomputes
+/// `4 KiB`) to external Flash via [`CompactSigningKey::from_seed_with_cache_writer`]. Signing recomputes
 /// only the `128`-leaf L2 subtree below `h = 7`, enforces Cache Rules C1 (root), C2 (`h = 7`
 /// subtree root), and C3 (extracted L2 path hashes to `PK[32..48]`), and runs pre-release `verify_core`.
 #[derive(Clone)]
-pub struct CompactSignet {
+pub struct CompactSigningKey {
     seed: [u8; SEED_LEN],
     sk: SecretKey,
-    id: SignetId,
+    vk: VerifyingKey,
 }
 
-impl fmt::Debug for CompactSignet {
+impl fmt::Debug for CompactSigningKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("CompactSignet").field("id", &self.id).finish_non_exhaustive()
+        f.debug_struct("CompactSigningKey").field("verifying_key", &self.vk).finish_non_exhaustive()
     }
 }
 
-impl CompactSignet {
-    /// Derive a `CompactSignet` from an indivisible 64-byte keypair seed (`sk_seed || P`) without
+impl CompactSigningKey {
+    /// Derive a `CompactSigningKey` from an indivisible 64-byte keypair seed (`sk_seed || P`) without
     /// storing a Flash cache.
     pub fn from_seed(seed: &[u8; SEED_LEN]) -> Self {
         Self::from_seed_with_cache_writer(seed, |_, _| {})
     }
 
-    /// Derive a `CompactSignet` from an indivisible 64-byte keypair seed (`sk_seed || P`), emitting
+    /// Derive a `CompactSigningKey` from an indivisible 64-byte keypair seed (`sk_seed || P`), emitting
     /// every layer-2 cache node at heights `h = 7..=14` (`slot in 1..256`) to `emit_cache_node`.
     pub fn from_seed_with_cache_writer(seed: &[u8; SEED_LEN], mut emit_cache_node: impl FnMut(usize, &[u8; N])) -> Self {
         ensure_init();
@@ -116,21 +116,21 @@ impl CompactSignet {
             );
         }
 
-        let id = SignetId::from_parts(p, tree.root());
-        Self { seed: *seed, sk, id }
+        let vk = VerifyingKey::from_parts(p, tree.root());
+        Self { seed: *seed, sk, vk }
     }
 
-    /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, root)` pair
+    /// Reconstruct a `CompactSigningKey` instantaneously from a persisted `(keypair_seed, root)` pair
     /// without recomputing layer 2 (`P` is taken directly from `keypair_seed[32..64]`, making a
     /// seed/`P` prefix mismatch unwriteable by construction). Note that `root` is not recomputed at
-    /// construction time; treat `id()` as authoritative only when `root` comes from a trusted
+    /// construction time; treat `verifying_key()` as authoritative only when `root` comes from a trusted
     /// persisted record. Any corrupted `root` fails closed on the first signing call via cache
     /// C1/C2/C3 and pre-release `verify_core`.
     pub fn from_seed_and_root(seed: &[u8; SEED_LEN], root: &[u8; N]) -> Self {
         ensure_init();
         let (sk, p) = SecretKey::from_keypair_seed(seed);
-        let id = SignetId::from_parts(p, *root);
-        Self { seed: *seed, sk, id }
+        let vk = VerifyingKey::from_parts(p, *root);
+        Self { seed: *seed, sk, vk }
     }
 
     /// The indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`).
@@ -139,10 +139,10 @@ impl CompactSignet {
         &self.seed
     }
 
-    /// The 48-byte verifying key (`SignetId = P(32) || root(16)`).
+    /// The 48-byte verifying key (`VerifyingKey = P(32) || root(16)`).
     #[inline]
-    pub fn id(&self) -> SignetId {
-        self.id
+    pub fn verifying_key(&self) -> VerifyingKey {
+        self.vk
     }
 
     /// Sign an in-memory `message` into `out` using caller-supplied `opt_rand` and a reader for
@@ -154,51 +154,51 @@ impl CompactSignet {
     /// **Crash-Only contract:** build with `panic = "abort"` and never catch unwinds:
     ///
     /// ```compile_fail
-    /// use blincs::{CompactSignet, IMPRINT_LEN};
+    /// use blincs::{CompactSigningKey, SIGNATURE_LEN};
     ///
-    /// fn cannot_catch_unwind(sk: &CompactSignet, out: &mut [u8; IMPRINT_LEN]) {
-    ///     let _ = std::panic::catch_unwind(|| sk.imprint_into(&[0u8; 32], b"hi", |_| [0u8; 16], out));
+    /// fn cannot_catch_unwind(sk: &CompactSigningKey, out: &mut [u8; SIGNATURE_LEN]) {
+    ///     let _ = std::panic::catch_unwind(|| sk.sign_into(&[0u8; 32], b"hi", |_| [0u8; 16], out));
     /// }
     /// ```
-    pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        let (r, _, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
+    pub fn sign_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; SIGNATURE_LEN]) {
+        let (r, _, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.vk, opt_rand, message);
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
     }
 
     /// Stream-sign a message provided by `feed` into `out` (two passes with fail-closed `H_SALT` recheck).
-    pub fn imprint_with_into<E>(
+    pub fn sign_with_into<E>(
         &self,
         opt_rand: &[u8; 32],
         feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
         read_cache_node: impl Fn(usize) -> [u8; N],
-        out: &mut [u8; IMPRINT_LEN],
-    ) -> Result<(), ImprintError<E>> {
-        let (r, _, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;
+        out: &mut [u8; SIGNATURE_LEN],
+    ) -> Result<(), SignError<E>> {
+        let (r, _, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.vk, opt_rand, feed)?;
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
         Ok(())
     }
 
-    fn sign_from_r_x(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        finalize_signed_imprint(&self.id, x, out, |buf| self.sign_once(r, x, read_cache_node, buf));
+    fn sign_from_r_x(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; SIGNATURE_LEN]) {
+        finalize_signature(&self.vk, x, out, |buf| self.sign_once(r, x, read_cache_node, buf));
     }
 
     #[inline(never)]
-    fn sign_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
+    fn sign_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; SIGNATURE_LEN]) {
         // C1: Root binding on load.
         let cached_root = read_cache_node(1);
-        if !ct_eq_16(&cached_root, self.id.root()) {
+        if !ct_eq_16(&cached_root, self.vk.root()) {
             out.fill(0);
             core::hint::black_box(&mut *out);
-            panic!("CompactSignet L2 cache C1 root mismatch");
+            panic!("CompactSigningKey L2 cache C1 root mismatch");
         }
 
-        let pub_eng = self.id.engine(Dispatch::OnCore);
+        let pub_eng = self.vk.engine(Dispatch::OnCore);
         let sel = parse_selector(x);
         let coords = HtCoords::from_j(sel.j);
 
         // 1. Write 32 B salt R and stream FORS (16 x 192 B records) directly into `out`.
         out[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN].copy_from_slice(r);
-        let val0 = fors_sign_compact(&self.sk, &self.id, coords.j, &sel.fors_idx, out);
+        let val0 = fors_sign_compact(&self.sk, &self.vk, coords.j, &sel.fors_idx, out);
 
         // 2. Stream L0 (256 leaves) with zero-waste WOTS_SignCapture.
         let (val1, auth_l0) = stream_subtree_compact::<H_L0>(
@@ -245,7 +245,7 @@ impl CompactSignet {
         if !ct_eq_16(&sub_root, &cached_h7) {
             out.fill(0);
             core::hint::black_box(&mut *out);
-            panic!("CompactSignet L2 cache C2 subtree mismatch at h=7");
+            panic!("CompactSigningKey L2 cache C2 subtree mismatch at h=7");
         }
         out[WIRE_L2_AUTH_OFF..WIRE_L2_AUTH_OFF + COMPACT_CACHE_MIN_H * N].copy_from_slice(auth_l2_lo.as_flattened());
 
@@ -264,10 +264,10 @@ impl CompactSignet {
             t_ht_node(2, 0, u8::try_from(COMPACT_CACHE_MIN_H + 1).expect("h <= 14"), 0),
             1u64 << 14,
         );
-        if !ct_eq_16(&cur, self.id.root()) {
+        if !ct_eq_16(&cur, self.vk.root()) {
             out.fill(0);
             core::hint::black_box(&mut *out);
-            panic!("CompactSignet L2 cache C3 path integrity mismatch");
+            panic!("CompactSigningKey L2 cache C3 path integrity mismatch");
         }
     }
 }

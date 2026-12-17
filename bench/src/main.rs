@@ -2,7 +2,7 @@
 //! core cycles together, with background-load detection (`clocks::load`).
 //! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 
-use blincs::{Randomness, SEED_LEN, Signet};
+use blincs::{Randomness, SEED_LEN, SigningKey};
 use std::hint::black_box;
 use std::io::{self, Cursor};
 
@@ -86,22 +86,22 @@ fn main() {
     let dir = std::env::temp_dir().join(format!("blincs-bench-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
-    let state = dir.join("signet.salt");
+    let state = dir.join("blincs.salt");
     Randomness::create(&state).unwrap();
     let rng = Randomness::initialize(&state).unwrap();
 
     let seed = [0x42u8; SEED_LEN];
-    let sk = Signet::from_seed(&seed);
-    let vk = sk.id();
+    let sk = SigningKey::from_seed(&seed);
+    let vk = sk.verifying_key();
 
     // Warm up the CPU / SME2 unit.
     for _ in 0..8 {
-        let s = sk.imprint(&rng, b"warmup");
+        let s = sk.sign(&rng, b"warmup");
         vk.verify(b"warmup", &s).unwrap();
     }
 
     let b = clocks::measure(10, 100_000_000, || {
-        black_box(Signet::from_seed(black_box(&seed)));
+        black_box(SigningKey::from_seed(black_box(&seed)));
     });
     report("from_seed (keygen/load)", &b, 0);
 
@@ -115,11 +115,11 @@ fn main() {
         ("100 MiB", 100 * 1024 * 1024),
     ] {
         let msg: Vec<u8> = (0..len).map(|i| (i.wrapping_mul(31) & 0xff) as u8).collect();
-        let sig = sk.imprint(&rng, &msg);
+        let sig = sk.sign(&rng, &msg);
         vk.verify(&msg, &sig).unwrap();
 
         let sign_batches = clocks::measure(12, 150_000_000, || {
-            black_box(sk.imprint(&rng, black_box(&msg)));
+            black_box(sk.sign(&rng, black_box(&msg)));
         });
         report(&format!("sign slice {label}"), &sign_batches, if len >= 65536 { len as u64 } else { 0 });
 
@@ -131,14 +131,14 @@ fn main() {
         if len == 64 || len == 262144 || len == 1024 * 1024 || len == 100 * 1024 * 1024 {
             let sr = clocks::measure(10, 150_000_000, || {
                 black_box(
-                    sk.imprint_with(&rng, |sink| {
+                    sk.sign_with(&rng, |sink| {
                         io::copy(&mut Cursor::new(black_box(&msg)), sink)?;
                         Ok::<(), io::Error>(())
                     })
                     .unwrap(),
                 );
             });
-            report(&format!("imprint_with {label}"), &sr, if len >= 65536 { len as u64 } else { 0 });
+            report(&format!("sign_with {label}"), &sr, if len >= 65536 { len as u64 } else { 0 });
 
             let vr = clocks::measure(10, 100_000_000, || {
                 assert!(

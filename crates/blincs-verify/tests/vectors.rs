@@ -1,4 +1,4 @@
-use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError, VerifyError};
+use blincs_verify::{InvalidSignature, SIGNATURE_LEN, SUITE_NAME, StreamVerifyError, VERIFYING_KEY_LEN, VerifyError, VerifyingKey};
 
 fn hex_decode(hex: &str) -> Vec<u8> {
     assert_eq!(hex.len() % 2, 0);
@@ -27,19 +27,19 @@ fn extract_json_strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
 
 #[test]
 fn constants_match_blincs_spec() {
-    assert_eq!(IMPRINT_LEN, 6_656);
-    assert_eq!(SIGNET_ID_LEN, 48);
+    assert_eq!(SIGNATURE_LEN, 6_656);
+    assert_eq!(VERIFYING_KEY_LEN, 48);
     assert_eq!(SUITE_NAME, "SLINCS-128[BLAKE3]");
 }
 
 #[test]
 fn rejects_all_zero_and_corrupted_inputs() {
-    let id = SignetId::from_bytes(&[0u8; SIGNET_ID_LEN]);
-    let zero_sig = [0u8; IMPRINT_LEN];
-    assert_eq!(id.verify(b"", &zero_sig), Err(InvalidImprint));
+    let vk = VerifyingKey::from_bytes(&[0u8; VERIFYING_KEY_LEN]);
+    let zero_sig = [0u8; SIGNATURE_LEN];
+    assert_eq!(vk.verify(b"", &zero_sig), Err(InvalidSignature));
 
     let mut pos = 0usize;
-    let res: Result<(), StreamVerifyError<(), ()>> = id.verify_streaming(
+    let res: Result<(), StreamVerifyError<(), ()>> = vk.verify_streaming(
         |dst| {
             dst.copy_from_slice(&zero_sig[pos..pos + dst.len()]);
             pos += dst.len();
@@ -50,13 +50,13 @@ fn rejects_all_zero_and_corrupted_inputs() {
             Ok(())
         },
     );
-    assert_eq!(res, Err(StreamVerifyError::InvalidImprint));
+    assert_eq!(res, Err(StreamVerifyError::InvalidSignature));
     assert_eq!(
-        id.verify_with(&zero_sig, |sink| {
+        vk.verify_with(&zero_sig, |sink| {
             sink.update(b"");
             Ok::<(), ()>(())
         }),
-        Err(VerifyError::InvalidImprint)
+        Err(VerifyError::InvalidSignature)
     );
 }
 
@@ -70,18 +70,18 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
     assert_eq!(msgs.len(), 3);
     assert_eq!(sigs.len(), 3);
 
-    let pk: [u8; SIGNET_ID_LEN] = hex_decode(pks[0]).try_into().expect("48 B pk");
-    let id = SignetId::from_bytes(&pk);
-    assert_eq!(SignetId::from_bytes(&pk), id);
-    for b_idx in 0..SIGNET_ID_LEN {
+    let pk: [u8; VERIFYING_KEY_LEN] = hex_decode(pks[0]).try_into().expect("48 B pk");
+    let vk = VerifyingKey::from_bytes(&pk);
+    assert_eq!(VerifyingKey::from_bytes(&pk), vk);
+    for b_idx in 0..VERIFYING_KEY_LEN {
         let mut other = pk;
         other[b_idx] ^= 0x01;
-        assert_ne!(SignetId::from_bytes(&other), id);
+        assert_ne!(VerifyingKey::from_bytes(&other), vk);
     }
 
-    let verify_stream = |vid: &SignetId, m: &[u8], s: &[u8]| -> Result<usize, StreamVerifyError<&'static str, &'static str>> {
+    let verify_stream = |vk: &VerifyingKey, m: &[u8], s: &[u8]| -> Result<usize, StreamVerifyError<&'static str, &'static str>> {
         let mut cur = 0usize;
-        vid.verify_streaming(
+        vk.verify_streaming(
             |dst| {
                 let Some(end) = cur.checked_add(dst.len()) else {
                     return Err("overflow");
@@ -108,11 +108,11 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
 
     for i in 0..3 {
         let msg = hex_decode(msgs[i]);
-        let sig: [u8; IMPRINT_LEN] = hex_decode(sigs[i]).try_into().expect("6,656 B sig");
+        let sig: [u8; SIGNATURE_LEN] = hex_decode(sigs[i]).try_into().expect("6,656 B sig");
 
-        assert_eq!(id.verify(&msg, &sig), Ok(()), "KAT {i} slice verify failed");
+        assert_eq!(vk.verify(&msg, &sig), Ok(()), "KAT {i} slice verify failed");
         assert_eq!(
-            id.verify_with(&sig, |sink| {
+            vk.verify_with(&sig, |sink| {
                 for chunk in msg.chunks(19) {
                     sink.update(chunk);
                 }
@@ -121,49 +121,49 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
             Ok(()),
             "KAT {i} verify_with failed"
         );
-        assert_eq!(verify_stream(&id, &msg, &sig), Ok(IMPRINT_LEN), "KAT {i} streaming verify failed");
+        assert_eq!(verify_stream(&vk, &msg, &sig), Ok(SIGNATURE_LEN), "KAT {i} streaming verify failed");
 
         // 1. Length rejections (4 cases)
-        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(&pk[..SIGNET_ID_LEN - 1]).is_err());
+        assert!(<&[u8; VERIFYING_KEY_LEN]>::try_from(&pk[..VERIFYING_KEY_LEN - 1]).is_err());
         total_neg += 1;
-        let mut pk_over = [0u8; SIGNET_ID_LEN + 1];
-        pk_over[..SIGNET_ID_LEN].copy_from_slice(&pk);
-        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(pk_over.as_slice()).is_err());
+        let mut pk_over = [0u8; VERIFYING_KEY_LEN + 1];
+        pk_over[..VERIFYING_KEY_LEN].copy_from_slice(&pk);
+        assert!(<&[u8; VERIFYING_KEY_LEN]>::try_from(pk_over.as_slice()).is_err());
         total_neg += 1;
-        assert!(<&[u8; IMPRINT_LEN]>::try_from(&sig[..IMPRINT_LEN - 1]).is_err());
-        assert_eq!(verify_stream(&id, &msg, &sig[..IMPRINT_LEN - 1]), Err(StreamVerifyError::Reader("eof")));
+        assert!(<&[u8; SIGNATURE_LEN]>::try_from(&sig[..SIGNATURE_LEN - 1]).is_err());
+        assert_eq!(verify_stream(&vk, &msg, &sig[..SIGNATURE_LEN - 1]), Err(StreamVerifyError::Reader("eof")));
         total_neg += 1;
-        let mut sig_over = vec![0u8; IMPRINT_LEN + 1];
-        sig_over[..IMPRINT_LEN].copy_from_slice(&sig);
-        assert!(<&[u8; IMPRINT_LEN]>::try_from(sig_over.as_slice()).is_err());
+        let mut sig_over = vec![0u8; SIGNATURE_LEN + 1];
+        sig_over[..SIGNATURE_LEN].copy_from_slice(&sig);
+        assert!(<&[u8; SIGNATURE_LEN]>::try_from(sig_over.as_slice()).is_err());
         total_neg += 1;
 
         // A stream can hold several frames. The first verification must leave
         // the next byte unread rather than probing for EOF.
-        assert_eq!(verify_stream(&id, &msg, &sig_over), Ok(IMPRINT_LEN), "KAT {i} read past the signature frame");
+        assert_eq!(verify_stream(&vk, &msg, &sig_over), Ok(SIGNATURE_LEN), "KAT {i} read past the signature frame");
 
         // 2. Single-bit flips across all 22 normative wire offsets
         for &off in &neg_offsets {
             let mut bad = sig;
             bad[off] ^= 0x01;
-            assert_eq!(id.verify(&msg, &bad), Err(InvalidImprint), "KAT {i} slice accepted flip at {off}");
-            assert_eq!(verify_stream(&id, &msg, &bad), Err(StreamVerifyError::InvalidImprint), "KAT {i} stream accepted flip at {off}");
+            assert_eq!(vk.verify(&msg, &bad), Err(InvalidSignature), "KAT {i} slice accepted flip at {off}");
+            assert_eq!(verify_stream(&vk, &msg, &bad), Err(StreamVerifyError::InvalidSignature), "KAT {i} stream accepted flip at {off}");
             total_neg += 1;
         }
 
         // 3. Single-bit flip in P, single-bit flip in root, and single-bit flip in M (3 cases)
         let mut bad_p = pk;
         bad_p[0] ^= 0x01;
-        let bad_p_id = SignetId::from_bytes(&bad_p);
-        assert_eq!(bad_p_id.verify(&msg, &sig), Err(InvalidImprint));
-        assert_eq!(verify_stream(&bad_p_id, &msg, &sig), Err(StreamVerifyError::InvalidImprint));
+        let bad_p_vk = VerifyingKey::from_bytes(&bad_p);
+        assert_eq!(bad_p_vk.verify(&msg, &sig), Err(InvalidSignature));
+        assert_eq!(verify_stream(&bad_p_vk, &msg, &sig), Err(StreamVerifyError::InvalidSignature));
         total_neg += 1;
 
         let mut bad_root = pk;
         bad_root[32] ^= 0x01;
-        let bad_root_id = SignetId::from_bytes(&bad_root);
-        assert_eq!(bad_root_id.verify(&msg, &sig), Err(InvalidImprint));
-        assert_eq!(verify_stream(&bad_root_id, &msg, &sig), Err(StreamVerifyError::InvalidImprint));
+        let bad_root_vk = VerifyingKey::from_bytes(&bad_root);
+        assert_eq!(bad_root_vk.verify(&msg, &sig), Err(InvalidSignature));
+        assert_eq!(verify_stream(&bad_root_vk, &msg, &sig), Err(StreamVerifyError::InvalidSignature));
         total_neg += 1;
 
         let bad_msg = if msg.is_empty() {
@@ -173,8 +173,8 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
             m[0] ^= 0x01;
             m
         };
-        assert_eq!(id.verify(&bad_msg, &sig), Err(InvalidImprint));
-        assert_eq!(verify_stream(&id, &bad_msg, &sig), Err(StreamVerifyError::InvalidImprint));
+        assert_eq!(vk.verify(&bad_msg, &sig), Err(InvalidSignature));
+        assert_eq!(verify_stream(&vk, &bad_msg, &sig), Err(StreamVerifyError::InvalidSignature));
         total_neg += 1;
     }
 

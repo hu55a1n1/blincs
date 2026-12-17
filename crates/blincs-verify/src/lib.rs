@@ -2,10 +2,10 @@
 //! for BLINCS (`SLINCS-128[BLAKE3]`, rev `2026-12-10-r2`).
 //!
 //! Provides two independent verification entry points:
-//! - [`SignetId::verify`]: wide-batched SIMD verification over an in-memory `&[u8; 6656]`
+//! - [`VerifyingKey::verify`]: wide-batched SIMD verification over an in-memory `&[u8; 6656]`
 //!   signature (16-lane FORS + zero-copy 4-wave ping-pong `WOTS-MT` on desktop/server, low-stack
 //!   16-chain `WOTS-MT` chunking on 32-bit ARM).
-//! - [`SignetId::verify_streaming`]: strict single-pass forward-streaming verification consuming
+//! - [`VerifyingKey::verify_streaming`]: strict single-pass forward-streaming verification consuming
 //!   bytes `0..6656` monotonically with zero full-signature buffer (~1.5 KiB streaming working
 //!   storage, excluding caller and BLAKE3 kernel frames).
 
@@ -23,10 +23,10 @@ const RECHECK_CHUNK_LIMIT: usize = 16_384;
 
 /// Normative suite identifier for BLINCS (`SLINCS-128[BLAKE3]`).
 pub const SUITE_NAME: &str = "SLINCS-128[BLAKE3]";
-/// Byte length of a [`SignetId`] verifying key (`48` bytes: `P(32) || root(16)`).
-pub const SIGNET_ID_LEN: usize = 48;
+/// Byte length of a [`VerifyingKey`] (`48` bytes: `P(32) || root(16)`).
+pub const VERIFYING_KEY_LEN: usize = 48;
 /// Byte length of a BLINCS wire signature (`6,656` bytes).
-pub const IMPRINT_LEN: usize = 6_656;
+pub const SIGNATURE_LEN: usize = 6_656;
 
 const N: usize = 16;
 const KEY_LEN: usize = 32;
@@ -98,19 +98,19 @@ const fn t_ht_node(layer: u8, tree: u32, h: u8, u: u16) -> u64 {
     (DOM_HT_NODE << 54) | ((layer as u64) << 40) | ((tree as u64) << 18) | ((h as u64) << 14) | (u as u64)
 }
 
-/// Error returned when a signature does not verify under a [`SignetId`] and message.
+/// Error returned when a signature does not verify under a [`VerifyingKey`] and message.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidImprint;
+pub struct InvalidSignature;
 
-impl fmt::Display for InvalidImprint {
+impl fmt::Display for InvalidSignature {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS imprint")
+        f.write_str("invalid BLINCS signature")
     }
 }
 
-impl Error for InvalidImprint {}
+impl Error for InvalidSignature {}
 
-/// Streaming byte sink passed to [`SignetId::verify_with`], [`SignetId::verify_streaming`],
+/// Streaming byte sink passed to [`VerifyingKey::verify_with`], [`VerifyingKey::verify_streaming`],
 /// and `blincs`'s streaming signing methods.
 ///
 /// Feed raw message bytes via [`Sink::update`] (or `std::io::Write` / `std::io::copy` when the
@@ -180,11 +180,11 @@ fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'
     Ok((*primary.finalize().as_bytes(), total_bytes))
 }
 
-/// Error returned by [`SignetId::verify_with`].
+/// Error returned by [`VerifyingKey::verify_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum VerifyError<E> {
     /// The signature failed cryptographic verification.
-    InvalidImprint,
+    InvalidSignature,
     /// The caller's message producer returned an error.
     Producer(E),
 }
@@ -192,7 +192,7 @@ pub enum VerifyError<E> {
 impl<E: fmt::Display> fmt::Display for VerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
+            Self::InvalidSignature => fmt::Display::fmt(&InvalidSignature, f),
             Self::Producer(e) => write!(f, "message producer failed: {e}"),
         }
     }
@@ -202,16 +202,16 @@ impl<E: Error + 'static> Error for VerifyError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Producer(e) => Some(e),
-            Self::InvalidImprint => None,
+            Self::InvalidSignature => None,
         }
     }
 }
 
-/// Error returned by [`SignetId::verify_streaming`].
+/// Error returned by [`VerifyingKey::verify_streaming`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StreamVerifyError<R, M = R> {
     /// The signature failed cryptographic verification.
-    InvalidImprint,
+    InvalidSignature,
     /// The caller's forward signature reader returned an error.
     Reader(R),
     /// The caller's message producer returned an error.
@@ -221,7 +221,7 @@ pub enum StreamVerifyError<R, M = R> {
 impl<R: fmt::Display, M: fmt::Display> fmt::Display for StreamVerifyError<R, M> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
+            Self::InvalidSignature => fmt::Display::fmt(&InvalidSignature, f),
             Self::Reader(e) => write!(f, "signature reader failed: {e}"),
             Self::Message(e) => write!(f, "message producer failed: {e}"),
         }
@@ -233,28 +233,28 @@ impl<R: Error + 'static, M: Error + 'static> Error for StreamVerifyError<R, M> {
         match self {
             Self::Reader(e) => Some(e),
             Self::Message(e) => Some(e),
-            Self::InvalidImprint => None,
+            Self::InvalidSignature => None,
         }
     }
 }
 
 /// 48-byte BLINCS (`SLINCS-128[BLAKE3]`) verifying key (`PK = P(32) || root(16)`).
 #[derive(Clone, Copy)]
-pub struct SignetId {
-    bytes: [u8; SIGNET_ID_LEN],
+pub struct VerifyingKey {
+    bytes: [u8; VERIFYING_KEY_LEN],
 }
 
-impl SignetId {
-    /// Construct a `SignetId` from its 48-byte canonical wire encoding (`P(32) || root(16)`).
+impl VerifyingKey {
+    /// Construct a `VerifyingKey` from its 48-byte canonical wire encoding (`P(32) || root(16)`).
     #[inline]
-    pub fn from_bytes(bytes: &[u8; SIGNET_ID_LEN]) -> Self {
+    pub fn from_bytes(bytes: &[u8; VERIFYING_KEY_LEN]) -> Self {
         initialize();
         Self { bytes: *bytes }
     }
 
     /// View the 48-byte canonical wire encoding (`P(32) || root(16)`).
     #[inline]
-    pub fn as_bytes(&self) -> &[u8; SIGNET_ID_LEN] {
+    pub fn as_bytes(&self) -> &[u8; VERIFYING_KEY_LEN] {
         &self.bytes
     }
 
@@ -274,7 +274,7 @@ impl SignetId {
     }
 
     /// Verify a `6,656 B` wire signature over an in-memory `message` using the wide-batched SIMD path.
-    pub fn verify(&self, message: &[u8], sig: &[u8; IMPRINT_LEN]) -> Result<(), InvalidImprint> {
+    pub fn verify(&self, message: &[u8], sig: &[u8; SIGNATURE_LEN]) -> Result<(), InvalidSignature> {
         let (p, root) = self.split();
         let pub_th = TreeHasher::new(Mode::Keyed(&p)).on_this_core();
         let mut r = [0u8; SALT_LEN];
@@ -286,11 +286,11 @@ impl SignetId {
             *convenience::hash_with(Mode::Keyed(&k_msg), message).as_bytes()
         };
         let x = *pub_th.compress_at(&d_msg, t_h_msg_fin()).as_bytes();
-        if verify_slice_from_x(&pub_th, &root, &x, sig) { Ok(()) } else { Err(InvalidImprint) }
+        if verify_slice_from_x(&pub_th, &root, &x, sig) { Ok(()) } else { Err(InvalidSignature) }
     }
 
     /// Verify a `6,656 B` wire signature over a streamed message in a single forward pass.
-    pub fn verify_with<E>(&self, sig: &[u8; IMPRINT_LEN], feed: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
+    pub fn verify_with<E>(&self, sig: &[u8; SIGNATURE_LEN], feed: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
         let (p, root) = self.split();
         let pub_th = TreeHasher::new(Mode::Keyed(&p)).on_this_core();
         let mut r = [0u8; SALT_LEN];
@@ -298,7 +298,7 @@ impl SignetId {
         let k_msg = *pub_th.compress_at(&r, t_k_msg()).as_bytes();
         let (d_msg, _) = hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)?;
         let x = *pub_th.compress_at(&d_msg, t_h_msg_fin()).as_bytes();
-        if verify_slice_from_x(&pub_th, &root, &x, sig) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+        if verify_slice_from_x(&pub_th, &root, &x, sig) { Ok(()) } else { Err(VerifyError::InvalidSignature) }
     }
 
     /// Single-pass forward-streaming verification consuming the `6,656 B` signature strictly
@@ -333,7 +333,7 @@ impl SignetId {
             cur = stream_ht_path(&pub_th, l_u8, trees[l], leaves[l], height, wpk, &mut read_exact)?;
         }
 
-        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }
+        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidSignature) }
     }
 }
 
@@ -767,7 +767,7 @@ fn stream_ht_path<R, M>(
 }
 
 #[inline]
-fn verify_slice_from_x(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+fn verify_slice_from_x(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; SIGNATURE_LEN]) -> bool {
     #[cfg(not(target_arch = "arm"))]
     {
         verify_slice_from_x_with(pub_th, expected_root, x, sig, wots_mt_unrank_active)
@@ -779,7 +779,7 @@ fn verify_slice_from_x(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32
 }
 
 #[inline(always)]
-fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN], unrank_active: F) -> bool
+fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; SIGNATURE_LEN], unrank_active: F) -> bool
 where
     F: Fn(&[u8; N]) -> [u8; 41],
 {
@@ -1065,7 +1065,7 @@ fn ct_eq_16(a: &[u8; N], b: &[u8; N]) -> bool {
 }
 
 #[inline]
-fn ct_eq_48(a: &[u8; SIGNET_ID_LEN], b: &[u8; SIGNET_ID_LEN]) -> bool {
+fn ct_eq_48(a: &[u8; VERIFYING_KEY_LEN], b: &[u8; VERIFYING_KEY_LEN]) -> bool {
     let mut a0 = [0u8; 32];
     let mut b0 = [0u8; 32];
     a0.copy_from_slice(&a[..32]);
@@ -1077,24 +1077,24 @@ fn ct_eq_48(a: &[u8; SIGNET_ID_LEN], b: &[u8; SIGNET_ID_LEN]) -> bool {
     (Hash::from_bytes(a0) == b0) & ct_eq_16(&a1, &b1)
 }
 
-impl PartialEq for SignetId {
+impl PartialEq for VerifyingKey {
     fn eq(&self, other: &Self) -> bool {
         ct_eq_48(&self.bytes, &other.bytes)
     }
 }
 
-impl Eq for SignetId {}
+impl Eq for VerifyingKey {}
 
-impl AsRef<[u8]> for SignetId {
+impl AsRef<[u8]> for VerifyingKey {
     #[inline]
     fn as_ref(&self) -> &[u8] {
         &self.bytes
     }
 }
 
-impl fmt::Debug for SignetId {
+impl fmt::Debug for VerifyingKey {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_tuple("SignetId").field(&self.bytes).finish()
+        f.debug_tuple("VerifyingKey").field(&self.bytes).finish()
     }
 }
 
@@ -1174,7 +1174,7 @@ pub mod __internal {
         super::ct_eq_16(a, b)
     }
     #[inline]
-    pub fn ct_eq_48(a: &[u8; SIGNET_ID_LEN], b: &[u8; SIGNET_ID_LEN]) -> bool {
+    pub fn ct_eq_48(a: &[u8; VERIFYING_KEY_LEN], b: &[u8; VERIFYING_KEY_LEN]) -> bool {
         super::ct_eq_48(a, b)
     }
     #[inline]
@@ -1196,7 +1196,7 @@ pub mod __internal {
         super::partition_active_buckets(a1, pm1, pm2, pm3)
     }
     #[inline(always)]
-    pub fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN], unrank_active: F) -> bool
+    pub fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; SIGNATURE_LEN], unrank_active: F) -> bool
     where
         F: Fn(&[u8; N]) -> [u8; 41],
     {
