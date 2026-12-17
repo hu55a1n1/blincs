@@ -2,7 +2,7 @@
 //! core cycles together, with background-load detection (`clocks::load`).
 //! All summaries are integer arithmetic over the run's totals (`sum(wall_ns) / sum(calls)`).
 
-use blincs::{InvalidImprint, Randomness, SEED_LEN, Signet};
+use blincs::{Randomness, SEED_LEN, Signet};
 use std::hint::black_box;
 use std::io::{self, Cursor};
 
@@ -151,20 +151,6 @@ fn main() {
             });
             report(&format!("verify_with {label}"), &vr, if len >= 65536 { len as u64 } else { 0 });
         }
-    }
-
-    let batch_msgs: Vec<Vec<u8>> = (0..64usize).map(|i| (0..64usize).map(|j| ((i * 17 + j * 31) & 0xff) as u8).collect()).collect();
-    let batch_sigs: Vec<_> = batch_msgs.iter().map(|m| sk.imprint(&rng, m)).collect();
-    let batch_items: Vec<(&[u8], &_)> = batch_msgs.iter().zip(batch_sigs.iter()).map(|(m, s)| (m.as_slice(), s)).collect();
-    for &n in &[4usize, 16, 32, 64] {
-        let mut out = vec![Err(InvalidImprint); n];
-        vk.verify_batch_into(&batch_items[..n], &mut out);
-        assert!(out.iter().all(|r| r.is_ok()));
-        let batches = clocks::measure(12, 100_000_000, || {
-            vk.verify_batch_into(black_box(&batch_items[..n]), black_box(&mut out));
-            assert!(black_box(&out)[0].is_ok());
-        });
-        report(&format!("verify_batch 64 B x{n}"), &batches, 0);
     }
 
     let init_batches = clocks::measure(10, 50_000_000, || {

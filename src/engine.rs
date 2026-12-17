@@ -72,18 +72,6 @@ impl HashEngine {
         self.hasher.compress_many_at_trunc16(inputs, counters, out);
     }
 
-    /// Compress `inputs.len()` fixed-width (`16`, `32`, or `64` B) inputs with per-lane 64-bit
-    /// counters into full 32-byte digests.
-    #[cfg(feature = "std")]
-    #[inline]
-    pub(crate) fn compress_many_32<const B: usize>(&self, inputs: &[[u8; B]], counters: &[u64], out: &mut [[u8; 32]]) {
-        assert_eq!(inputs.len(), out.len());
-        assert_eq!(counters.len(), out.len());
-        for ((inp, &ctr), dst) in inputs.iter().zip(counters.iter()).zip(out.iter_mut()) {
-            *dst = self.compress_at(inp, ctr);
-        }
-    }
-
     /// Walk one binary Merkle authentication path of `auth_path.len()` levels starting at `leaf`
     /// and `leaf_index`, advancing the per-level counter by `level_stride` from `base_counter`.
     #[cfg(feature = "std")]

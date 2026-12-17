@@ -82,8 +82,6 @@ use core::fmt;
 use engine::{Dispatch, HashEngine};
 #[cfg(feature = "std")]
 use few_time::fors_sign_host;
-#[cfg(all(feature = "std", not(target_arch = "arm")))]
-use one_time::verify_batch_core;
 use one_time::verify_core;
 #[cfg(feature = "std")]
 use one_time::{TopCache, build_top_cache, sign_hypertree_host};
@@ -253,54 +251,6 @@ impl SignetId {
         };
         let x = pub_eng.compress_at(&d_msg, t_h_msg_fin());
         if verify_core(&pub_eng, &root, &x, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
-    }
-
-    /// Verify a batch of `(message, imprint)` pairs under this [`SignetId`], writing each
-    /// independent result (`Ok(())` or `Err(InvalidImprint)`) into `out`.
-    ///
-    /// Executes in `32`-signature SIMD-wide tiles over crash-only thread-local scratch (zero
-    /// per-call heap allocations after warm-up), checking every signature independently with
-    /// constant-time root comparison so an invalid entry never affects or masks any other entry.
-    ///
-    /// # Panics
-    /// Panics if `out.len() != items.len()`.
-    #[cfg(feature = "std")]
-    pub fn verify_batch_into(&self, items: &[(&[u8], &Imprint)], out: &mut [Result<(), InvalidImprint>]) {
-        assert_eq!(out.len(), items.len(), "verify_batch_into output slice length must match items length");
-        #[cfg(not(target_arch = "arm"))]
-        {
-            if items.len() < 4 {
-                for (&(msg, imp), dst) in items.iter().zip(out.iter_mut()) {
-                    *dst = self.verify(msg, imp);
-                }
-                return;
-            }
-            let (p, root) = self.split();
-            // Stream in fixed 32-item stack views (zero heap allocation).
-            let mut raw = [(&[][..], &[0u8; IMPRINT_LEN]); 32];
-            for (item_chunk, out_chunk) in items.chunks(32).zip(out.chunks_mut(32)) {
-                let n = item_chunk.len();
-                for (dst, &(msg, imp)) in raw[..n].iter_mut().zip(item_chunk.iter()) {
-                    *dst = (msg, &imp.0);
-                }
-                verify_batch_core(p, &root, &raw[..n], out_chunk);
-            }
-        }
-        #[cfg(target_arch = "arm")]
-        {
-            for (&(msg, imp), dst) in items.iter().zip(out.iter_mut()) {
-                *dst = self.verify(msg, imp);
-            }
-        }
-    }
-
-    /// Verify a batch of `(message, imprint)` pairs under this [`SignetId`], returning an
-    /// independent `Result<(), InvalidImprint>` for every entry.
-    #[cfg(feature = "std")]
-    pub fn verify_batch(&self, items: &[(&[u8], &Imprint)]) -> Vec<Result<(), InvalidImprint>> {
-        let mut out = vec![Err(InvalidImprint); items.len()];
-        self.verify_batch_into(items, &mut out);
-        out
     }
 }
 

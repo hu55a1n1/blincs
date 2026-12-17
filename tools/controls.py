@@ -168,14 +168,6 @@ CONTROLS = [
         [],
     ),
     (
-        "verify_batch_tile enforces constant-time per-signature root equality check",
-        "src/one_time.rs",
-        "    for (s, dst) in out.iter_mut().enumerate() {\n        *dst = if ct_eq_16(&sc.cur[s], expected_root) { Ok(()) } else { Err(InvalidImprint) };\n    }",
-        "    for dst in out.iter_mut() {\n        *dst = Ok(());\n    }",
-        "verify_batch_matches_single_verify_across_sizes_and_tamper",
-        [],
-    ),
-    (
         "streaming verification leaves the next frame unread",
         "crates/blincs-verify/src/lib.rs",
         "        if ct_eq_16(&cur, &root) { Ok(()) } else { Err(StreamVerifyError::InvalidImprint) }",
