@@ -47,13 +47,14 @@ fn no_std_compact_kat_streaming_and_87_negatives() {
     let compact = CompactSignet::from_seed_with_cache_writer(&kp_seed, |slot, node| flash_cache[slot] = *node);
     assert_eq!(compact.id().as_bytes(), &want_pk);
 
-    let reloaded = CompactSignet::try_from_seed_and_id(&kp_seed, compact.id()).unwrap();
+    let reloaded = CompactSignet::from_seed_and_id(&kp_seed, compact.id()).unwrap();
     assert_eq!(reloaded.id(), compact.id());
+    assert_eq!(format!("{reloaded:?}"), format!("CompactSignet {{ id: {:?}, .. }}", compact.id()));
 
     // Prefix mismatch must fail closed with SeedIdMismatch.
     let mut bad_prefix = want_pk;
     bad_prefix[0] ^= 0x01;
-    assert_eq!(CompactSignet::try_from_seed_and_id(&kp_seed, SignetId::from_bytes(&bad_prefix)).err(), Some(SeedIdMismatch));
+    assert_eq!(CompactSignet::from_seed_and_id(&kp_seed, SignetId::from_bytes(&bad_prefix)).err(), Some(SeedIdMismatch));
 
     let neg_offsets: [usize; 22] = [0, 15, 31, 32, 47, 48, 223, 224, 1500, 3103, 3104, 4127, 4128, 4255, 4256, 5279, 5280, 5407, 5408, 6431, 6432, 6655];
     let mut neg_count = 0usize;

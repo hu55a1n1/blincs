@@ -1,4 +1,4 @@
-use blincs::{IMPRINT_LEN, InvalidImprint, Randomness, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, Signet};
+use blincs::{IMPRINT_LEN, InvalidImprint, Randomness, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, Signet, StreamVerifyError};
 use std::io;
 
 #[test]
@@ -37,8 +37,76 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     assert_eq!(id.verify(msg, &sig), Ok(()));
     assert_eq!(id.verify(b"different", &sig), Err(InvalidImprint));
 
-    let standalone = blincs_verify::SignetId::from_bytes(id.as_bytes());
+    // Symmetric verify_streaming on blincs::SignetId with distinct Reader vs Message error types.
+    let mut pos = 0usize;
+    let raw = sig.as_bytes();
+    assert_eq!(
+        id.verify_streaming(
+            |dst| {
+                dst.copy_from_slice(&raw[pos..pos + dst.len()]);
+                pos += dst.len();
+                Ok::<(), &'static str>(())
+            },
+            |sink| {
+                sink.update(msg);
+                Ok::<(), u32>(())
+            },
+        ),
+        Ok(())
+    );
+    assert_eq!(pos, IMPRINT_LEN);
+    // Reader failure on salt must not invoke feed_message.
+    let mut msg_called = false;
+    assert_eq!(
+        id.verify_streaming(
+            |_| Err("reader-boom"),
+            |_| {
+                msg_called = true;
+                Ok::<(), u32>(())
+            },
+        ),
+        Err(StreamVerifyError::Reader("reader-boom"))
+    );
+    assert!(!msg_called);
+    // Message failure consumes exactly the 32-byte salt.
+    let mut pos2 = 0usize;
+    assert_eq!(
+        id.verify_streaming(
+            |dst| {
+                dst.copy_from_slice(&raw[pos2..pos2 + dst.len()]);
+                pos2 += dst.len();
+                Ok::<(), &'static str>(())
+            },
+            |_| Err(42u32),
+        ),
+        Err(StreamVerifyError::Message(42))
+    );
+    assert_eq!(pos2, 32);
+    // Mid-signature reader failure after message callback returns Reader(R).
+    let mut pos3 = 0usize;
+    assert_eq!(
+        id.verify_streaming(
+            |dst| {
+                if pos3 >= 32 {
+                    return Err("mid-sig-eof");
+                }
+                dst.copy_from_slice(&raw[pos3..pos3 + dst.len()]);
+                pos3 += dst.len();
+                Ok::<(), &'static str>(())
+            },
+            |sink| {
+                sink.update(msg);
+                Ok::<(), u32>(())
+            },
+        ),
+        Err(StreamVerifyError::Reader("mid-sig-eof"))
+    );
+    // verify_with normal producer error returns VerifyError::Producer.
+    assert_eq!(id.verify_with(&sig, |_| Err(99u32)), Err(blincs::VerifyError::Producer(99)));
+
+    let standalone: blincs_verify::SignetId = id.into();
     assert_eq!(standalone.verify(msg, sig.as_bytes()), Ok(()));
+    assert_eq!(blincs::SignetId::from(standalone), id);
 
     let _ = std::fs::remove_dir_all(&dir);
 }

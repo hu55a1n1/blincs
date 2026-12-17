@@ -124,15 +124,15 @@ def b3_hash_tree(key_words, msg_bytes, base_flag, out_len=32):
     return stack[0][:out_len]
 
 # --- 58-bit Counter-Tweak Domains (dom in bits [57:54], payload in [53:0], 0 < t < 2^58) ---
-DOM_KMSG      = 0x1  # P, R (32 B) -> K_msg (32 B)
-DOM_HMSG_FIN  = 0x2  # P, D_msg (32 B) -> digest32 (32 B)
+DOM_K_MSG      = 0x1  # P, R (32 B) -> K_msg (32 B)
+DOM_H_MSG_FIN  = 0x2  # P, D_msg (32 B) -> digest32 (32 B)
 DOM_KDF_SALT  = 0x3  # SK_prf, opt_rand (32 B) -> K_salt (32 B)
 DOM_FORS_PRF  = 0x4  # SK_seed, "" (0 B) -> 2 x 16 B FORS secrets (32 B folded)
 DOM_FORS_LEAF = 0x5  # P, sk (16 B) -> leaf (16 B)
 DOM_FORS_NODE = 0x6  # P, L||R (32 B) -> node (16 B)
 DOM_FORS_QUAD = 0x7  # P, 4x16 B (64 B) -> fold node (16 B)
 DOM_WOTS_PRF  = 0x8  # SK_seed, "" (0 B) -> 2 x 16 B WOTS secrets (32 B folded)
-DOM_WOTS_CH   = 0x9  # P, x (16 B) -> next chain node (16 B)
+DOM_WOTS_CHAIN   = 0x9  # P, x (16 B) -> next chain node (16 B)
 DOM_WOTS_QUAD = 0xA  # P, 4x16 B (64 B) -> fold node (16 B)
 DOM_HT_NODE   = 0xB  # P, L||R (32 B) -> node (16 B)
 DOM_SK_PRF    = 0xC  # SK_seed, P (32 B) -> SK_prf (32 B)
@@ -141,7 +141,7 @@ LAYERS = (8, 8, 14)
 S1_BUCKETS, S1_SLICES, S1_SUM = (23, 14, 12, 9, 6), (57, 35, 24, 12), 89
 
 def t_simple(dom):
-    assert dom in (DOM_KMSG, DOM_HMSG_FIN, DOM_KDF_SALT, DOM_SK_PRF)
+    assert dom in (DOM_K_MSG, DOM_H_MSG_FIN, DOM_KDF_SALT, DOM_SK_PRF)
     return dom << 54
 
 def t_fors_prf(ht_idx, tree_i, pair):
@@ -164,10 +164,10 @@ def t_wots_prf(layer, tree_i, leaf_i, pair):
     assert 0 <= layer < 3 and 0 <= tree_i < (1 << 22) and 0 <= leaf_i < (1 << 14) and 0 <= pair < 32
     return (DOM_WOTS_PRF << 54) | (layer << 41) | (tree_i << 19) | (leaf_i << 5) | pair
 
-def t_wots_ch(layer, tree_i, leaf_i, chain_i, step):
+def t_wots_chain(layer, tree_i, leaf_i, chain_i, step):
     assert 0 <= layer < 3 and 0 <= tree_i < (1 << 22) and 0 <= leaf_i < (1 << 14)
     assert 0 <= chain_i < 64 and 0 <= step < 4
-    return (DOM_WOTS_CH << 54) | (layer << 44) | (tree_i << 22) | (leaf_i << 8) | (chain_i << 2) | step
+    return (DOM_WOTS_CHAIN << 54) | (layer << 44) | (tree_i << 22) | (leaf_i << 8) | (chain_i << 2) | step
 
 def t_wots_quad(layer, tree_i, leaf_i, lvl, grp):
     assert 0 <= layer < 3 and 0 <= tree_i < (1 << 22) and 0 <= leaf_i < (1 << 14)
@@ -267,7 +267,7 @@ def wots_pk(SK_w, P_w, layer, tree_idx, leaf_idx):
             ci = 2 * p + j
             x = raw32[16*j : 16*(j+1)]
             for step in range(4):
-                x = b3_xof_single(P_w, x, t_wots_ch(layer, tree_idx, leaf_idx, ci, step), 16)
+                x = b3_xof_single(P_w, x, t_wots_chain(layer, tree_idx, leaf_idx, ci, step), 16)
             endpoints.append(x)
     return quad_fold_64(P_w, endpoints, layer, tree_idx, leaf_idx)
 
@@ -280,7 +280,7 @@ def wots_sign(SK_w, P_w, digest16, layer, tree_idx, leaf_idx):
             ci = 2 * p + j
             x = raw32[16*j : 16*(j+1)]
             for step in range(4 - v[ci]):
-                x = b3_xof_single(P_w, x, t_wots_ch(layer, tree_idx, leaf_idx, ci, step), 16)
+                x = b3_xof_single(P_w, x, t_wots_chain(layer, tree_idx, leaf_idx, ci, step), 16)
             sig.append(x)
     return b"".join(sig)
 
@@ -290,7 +290,7 @@ def wots_verify_pk(P_w, digest16, sig_bytes, layer, tree_idx, leaf_idx):
     for ci in range(64):
         x = sig_bytes[16*ci : 16*(ci+1)]
         for step in range(4 - v[ci], 4):
-            x = b3_xof_single(P_w, x, t_wots_ch(layer, tree_idx, leaf_idx, ci, step), 16)
+            x = b3_xof_single(P_w, x, t_wots_chain(layer, tree_idx, leaf_idx, ci, step), 16)
         endpoints.append(x)
     return quad_fold_64(P_w, endpoints, layer, tree_idx, leaf_idx)
 
@@ -355,9 +355,9 @@ def derive_R(SK_prf_bytes, opt_rand32, msg_bytes):
     return b3_keyed_hash(struct.unpack("<8I", K_salt), msg_bytes, 32)
 
 def h_msg(P_w, R32, msg_bytes):
-    K_msg = b3_xof_single(P_w, R32, t_simple(DOM_KMSG), 32)
+    K_msg = b3_xof_single(P_w, R32, t_simple(DOM_K_MSG), 32)
     D_msg = b3_keyed_hash(struct.unpack("<8I", K_msg), msg_bytes, 32)
-    digest32 = b3_xof_single(P_w, D_msg, t_simple(DOM_HMSG_FIN), 32)
+    digest32 = b3_xof_single(P_w, D_msg, t_simple(DOM_H_MSG_FIN), 32)
     bits = int.from_bytes(digest32, "little")
     return [(bits >> (11 * i)) & 0x7FF for i in range(16)], (bits >> 176) & ((1 << 30) - 1), D_msg, digest32
 
@@ -376,7 +376,7 @@ def build_ht_subtree_with_sig(SK_w, P_w, layer, tree_idx, height, sig_leaf_i=Non
                     for step in range(4):
                         if step == cut:
                             sig_nodes.append(x)
-                        x = b3_xof_single(P_w, x, t_wots_ch(layer, tree_idx, li, ci, step), 16)
+                        x = b3_xof_single(P_w, x, t_wots_chain(layer, tree_idx, li, ci, step), 16)
                     if cut == 4:
                         sig_nodes.append(x)
                     endpoints.append(x)

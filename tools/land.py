@@ -104,6 +104,8 @@ def main():
         run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
         run("nextest", ["cargo", "nextest", "run", "--workspace", *patch_args])
         run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", *patch_args])
+        run("blincs-verify standalone tests (default no_std)", ["cargo", "test", "-p", "blincs-verify", "--no-default-features", *patch_args])
+        run("blincs-verify standalone tests (std)", ["cargo", "test", "-p", "blincs-verify", "--features", "std", *patch_args])
         run(
             "no_std behavioral tests (-D warnings)",
             ["cargo", "test", "--no-default-features", "--test", "no_std_compact", *patch_args],

@@ -9,11 +9,12 @@ use crate::engine::{Dispatch, HashEngine};
 use crate::few_time::fors_sign_compact;
 use crate::one_time::{wots_pk_single, wots_sign_capture_single};
 use crate::params::{
-    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SLOTS, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N, SALT_LEN, SEED_LEN, SecretKey,
-    WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, ct_eq_16,
-    ct_eq_32, ensure_init, t_ht_node, top_heap_slot,
+    COMPACT_CACHE_MIN_H, COMPACT_CACHE_SUB_LEAVES, H_L0, H_L1, H_L2, HtCoords, IMPRINT_LEN, L2_LEAVES, N, SALT_LEN, SEED_LEN, SecretKey, WIRE_L0_AUTH_OFF,
+    WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, ct_eq_16, ct_eq_32, ensure_init,
+    t_ht_node, top_heap_slot,
 };
 use crate::{ImprintError, SignetId, Sink, finalize_signed_imprint};
+use core::fmt;
 
 /// Streaming height-`H` binary Merkle accumulator (`16 * H` bytes of stack, zero heap).
 /// Shared across `CompactSignet` keygen, compact hypertree subtrees, and compact FORS trees.
@@ -64,10 +65,6 @@ impl<const H: usize> MerkleStack<H> {
     }
 }
 
-/// Number of 16-byte slots in [`CompactSignet`]'s indexed top-layer (`h = 7..=14`) Merkle cache
-/// (`256` slots = `4,096` bytes; slot `1` is `root`, slot `0` is unused).
-pub const TOP_CACHE_SLOTS: usize = COMPACT_CACHE_SLOTS;
-
 /// Zero-allocation `#![no_std]` BLINCS (`SLINCS-128[BLAKE3]`) signing key.
 ///
 /// Key generation streams all `16,384` top-layer leaves through a 14-node (`224 B`) Merkle stack,
@@ -82,7 +79,13 @@ pub struct CompactSignet {
     id: SignetId,
 }
 
-/// Error returned by [`CompactSignet::try_from_seed_and_id`] when `id[0..32]` does not match
+impl fmt::Debug for CompactSignet {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("CompactSignet").field("id", &self.id).finish_non_exhaustive()
+    }
+}
+
+/// Error returned by [`CompactSignet::from_seed_and_id`] when `id[0..32]` does not match
 /// `seed[32..64]`.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct SeedIdMismatch;
@@ -129,24 +132,17 @@ impl CompactSignet {
         Self { seed: *seed, sk, id }
     }
 
-    /// Fallibly reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)`
-    /// pair without recomputing layer 2, returning `Err(`[`SeedIdMismatch`]`)` if `id[0..32]` does not
-    /// equal `keypair_seed[32..64]`.
-    pub fn try_from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Result<Self, SeedIdMismatch> {
+    /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)` pair
+    /// without recomputing layer 2, returning `Err(`[`SeedIdMismatch`]`)` if `id[0..32]` does not
+    /// equal `keypair_seed[32..64]`. Any root mismatch fails closed on cache C1/C2/C3 and
+    /// pre-release `verify_core`.
+    pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Result<Self, SeedIdMismatch> {
         ensure_init();
         let (sk, p) = SecretKey::from_keypair_seed(seed);
         if !ct_eq_32(&p, id.p()) {
             return Err(SeedIdMismatch);
         }
         Ok(Self { seed: *seed, sk, id })
-    }
-
-    /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, id)` pair
-    /// without recomputing layer 2. Panics if `id[0..32] != keypair_seed[32..64]` (use
-    /// [`CompactSignet::try_from_seed_and_id`] to return an error on that prefix mismatch);
-    /// any root mismatch fails closed on cache C1/C2/C3 and pre-release `verify_core`.
-    pub fn from_seed_and_id(seed: &[u8; SEED_LEN], id: SignetId) -> Self {
-        Self::try_from_seed_and_id(seed, id).expect("CompactSignet: PK[0..32) != keypair_seed[32..64)")
     }
 
     /// The indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`).

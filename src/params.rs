@@ -27,9 +27,11 @@ pub(crate) const HOST_TOP_SLOTS: usize = 2 * L2_LEAVES;
 // Embedded `CompactSignet` L2 upper binary-heap cache (`h = 7..=14`, 1-based slots `1..256`, 4 KiB).
 pub(crate) const COMPACT_CACHE_MIN_H: usize = 7;
 pub(crate) const COMPACT_CACHE_SUB_LEAVES: usize = 1 << COMPACT_CACHE_MIN_H;
-pub(crate) const COMPACT_CACHE_SLOTS: usize = 1 << (H_L2 - COMPACT_CACHE_MIN_H + 1);
+/// Number of 16-byte slots in [`crate::CompactSignet`]'s indexed top-layer (`h = 7..=14`) Merkle cache
+/// (`256` slots = `4,096` bytes; slot `1` is `root`, slot `0` is unused).
+pub const TOP_CACHE_SLOTS: usize = 1 << (H_L2 - COMPACT_CACHE_MIN_H + 1);
 /// Byte length of [`crate::CompactSignet`]'s indexed top-layer Merkle cache (`4,096` bytes; slot 0 unused, slot 1 = root).
-pub const TOP_CACHE_LEN: usize = COMPACT_CACHE_SLOTS * N;
+pub const TOP_CACHE_LEN: usize = TOP_CACHE_SLOTS * N;
 
 /// Map layer-2 node `(h, u)` (`h in 0..=14`, `u < 2^(14 - h)`) to canonical 1-based binary-heap
 /// slot `2^(14 - h) + u` (`1` = root at `h = 14, u = 0`).
@@ -77,7 +79,7 @@ pub(crate) const fn t_sk_prf() -> u64 {
 const _: () = {
     assert!(SEED_LEN == 64 && SIGNET_ID_LEN == 48);
     assert!(HYPER_BITS == 30 && H_L0 == 8 && H_L1 == 8 && H_L2 == 14);
-    assert!(COMPACT_CACHE_SLOTS == 256 && TOP_CACHE_LEN == 4_096);
+    assert!(TOP_CACHE_SLOTS == 256 && TOP_CACHE_LEN == 4_096);
     assert!(top_heap_slot(H_L2, 0) == 1);
     assert!(WOTS_W == (WOTS_STEPS as usize) + 1 && WOTS_LEN == 64 && WOTS_QUADS == 16 && WOTS_VERIFY_SUM == 89);
     assert!(FORS_K == 16 && FORS_A == 11 && FORS_T == 2_048 && FORS_RECORD_LEN == 192 && FORS_SECTION_LEN == 3_072);

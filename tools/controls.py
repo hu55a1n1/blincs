@@ -41,7 +41,7 @@ CONTROLS = [
     ),
     (
         "Streaming Sink::update feeds bytes into Hasher",
-        "src/content.rs",
+        "crates/blincs-verify/src/lib.rs",
         "        let _ = self.push(bytes);",
         "        let _ = bytes;",
         "streaming_imprint_with_and_verify_with_reject_mutation",
@@ -49,11 +49,11 @@ CONTROLS = [
     ),
     (
         "Streaming Sink::write feeds bytes into Hasher",
-        "src/content.rs",
+        "crates/blincs-verify/src/lib.rs",
         "        if !self.push(buf) {",
         "        let _ = buf;\n        if false {",
-        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
-        [],
+        "sink_write_overflow_reports_stream_too_long_not_producer",
+        ["-p", "blincs-verify", "--features", "std"],
     ),
     (
         "Randomness::initialize atomically rejects symlinks via O_NOFOLLOW",
@@ -136,7 +136,7 @@ CONTROLS = [
         ["-p", "blincs-verify", "--lib"],
     ),
     (
-        "CompactSignet::try_from_seed_and_id rejects mismatched pk_seed",
+        "CompactSignet::from_seed_and_id rejects mismatched pk_seed",
         "src/compact.rs",
         "        if !ct_eq_32(&p, id.p()) {\n            return Err(SeedIdMismatch);\n        }",
         "        let _ = id;",
@@ -145,11 +145,11 @@ CONTROLS = [
     ),
     (
         "hash_message_with checks sink.overflowed before propagating Write error",
-        "src/content.rs",
+        "crates/blincs-verify/src/lib.rs",
         "    let mut sink = Sink::new(&mut primary, None);\n    let res = produce(&mut sink);\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }\n    res?;",
         "    let mut sink = Sink::new(&mut primary, None);\n    produce(&mut sink)?;\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }",
-        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
-        [],
+        "sink_write_overflow_reports_stream_too_long_not_producer",
+        ["-p", "blincs-verify", "--features", "std"],
     ),
     (
         "partition_active_buckets places active buckets in exact (b4, b3, b2, b1) wave order",

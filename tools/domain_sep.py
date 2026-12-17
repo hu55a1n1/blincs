@@ -119,6 +119,27 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None, random
     if spec_dom_map is not None and rust_dom_map != spec_dom_map:
         errors.append(f"Rust DOM_* table != SPEC.md table (rust={rust_dom_map}, spec={spec_dom_map})")
 
+    # 3. Also verify reference/blincs.py defines the exact same 12 DOM_* constants as SPEC.md
+    #    (strict 1-to-1 equality: no missing file, no duplicate names or numeric tags).
+    ref_path = os.path.join(ROOT, "reference", "blincs.py")
+    if not os.path.isfile(ref_path):
+        errors.append("reference/blincs.py missing")
+    elif spec_dom_map is not None:
+        ref_src = open(ref_path, encoding="utf-8").read()
+        py_decls = re.findall(r"^DOM_([A-Z0-9_]+)\s*=\s*(0x[0-9A-Fa-f]+|\d+)\b", ref_src, re.M)
+        py_doms = {}
+        seen_py_names = set()
+        for n, t_str in py_decls:
+            t_val = int(t_str, 0)
+            if n in seen_py_names:
+                errors.append(f"duplicate Python DOM_{n} declaration in reference/blincs.py")
+            seen_py_names.add(n)
+            if t_val in py_doms:
+                errors.append(f"duplicate Python DOM value 0x{t_val:X} in reference/blincs.py")
+            py_doms[t_val] = (n, dom_role(n))
+        if len(py_decls) != len(spec_dom_map) or py_doms != spec_dom_map:
+            errors.append(f"reference/blincs.py DOM_* {py_doms} != SPEC.md {spec_dom_map}")
+
     # 4. Structural key-role boundary: SecretKey never exports raw key/HashEngine, and secret
     # DOM_* tags appear ONLY inside src/params.rs.
     sec_impl = re.search(r"impl\s+SecretKey\s*\{(.*?)\n\}", params_src, re.S)

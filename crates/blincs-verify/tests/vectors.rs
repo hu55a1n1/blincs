@@ -1,5 +1,4 @@
-use blake3_servil_core::{Mode, convenience};
-use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError};
+use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME, SignetId, StreamVerifyError, VerifyError};
 
 fn hex_decode(hex: &str) -> Vec<u8> {
     assert_eq!(hex.len() % 2, 0);
@@ -27,7 +26,7 @@ fn extract_json_strings<'a>(json: &'a str, key: &str) -> Vec<&'a str> {
 }
 
 #[test]
-fn constants_match_blincs_nextgen_spec() {
+fn constants_match_blincs_spec() {
     assert_eq!(IMPRINT_LEN, 6_656);
     assert_eq!(SIGNET_ID_LEN, 48);
     assert_eq!(SUITE_NAME, "SLINCS-128[BLAKE3]");
@@ -40,15 +39,25 @@ fn rejects_all_zero_and_corrupted_inputs() {
     assert_eq!(id.verify(b"", &zero_sig), Err(InvalidImprint));
 
     let mut pos = 0usize;
-    let res: Result<(), StreamVerifyError<()>> = id.verify_streaming(
+    let res: Result<(), StreamVerifyError<(), ()>> = id.verify_streaming(
         |dst| {
             dst.copy_from_slice(&zero_sig[pos..pos + dst.len()]);
             pos += dst.len();
             Ok(())
         },
-        |_kmsg| Ok([0u8; 32]),
+        |sink| {
+            sink.update(b"");
+            Ok(())
+        },
     );
     assert_eq!(res, Err(StreamVerifyError::InvalidImprint));
+    assert_eq!(
+        id.verify_with(&zero_sig, |sink| {
+            sink.update(b"");
+            Ok::<(), ()>(())
+        }),
+        Err(VerifyError::InvalidImprint)
+    );
 }
 
 #[test]
@@ -70,7 +79,7 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
         assert_ne!(SignetId::from_bytes(&other), id);
     }
 
-    let verify_stream = |vid: &SignetId, m: &[u8], s: &[u8]| -> Result<usize, StreamVerifyError<&'static str>> {
+    let verify_stream = |vid: &SignetId, m: &[u8], s: &[u8]| -> Result<usize, StreamVerifyError<&'static str, &'static str>> {
         let mut cur = 0usize;
         vid.verify_streaming(
             |dst| {
@@ -84,7 +93,12 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
                 cur = end;
                 Ok(())
             },
-            |k_msg| Ok(*convenience::hash_with(Mode::Keyed(k_msg), m).as_bytes()),
+            |sink| {
+                for chunk in m.chunks(31) {
+                    sink.update(chunk);
+                }
+                Ok(())
+            },
         )?;
         Ok(cur)
     };
@@ -97,6 +111,16 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
         let sig: [u8; IMPRINT_LEN] = hex_decode(sigs[i]).try_into().expect("6,656 B sig");
 
         assert_eq!(id.verify(&msg, &sig), Ok(()), "KAT {i} slice verify failed");
+        assert_eq!(
+            id.verify_with(&sig, |sink| {
+                for chunk in msg.chunks(19) {
+                    sink.update(chunk);
+                }
+                Ok::<(), ()>(())
+            }),
+            Ok(()),
+            "KAT {i} verify_with failed"
+        );
         assert_eq!(verify_stream(&id, &msg, &sig), Ok(IMPRINT_LEN), "KAT {i} streaming verify failed");
 
         // 1. Length rejections (4 cases)

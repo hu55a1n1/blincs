@@ -66,16 +66,15 @@ mod randomness;
 #[cfg(all(test, feature = "std"))]
 mod test;
 
-pub use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME};
-pub use compact::{CompactSignet, SeedIdMismatch, TOP_CACHE_SLOTS};
-pub use content::Sink;
-pub use params::{SEED_LEN, TOP_CACHE_LEN};
+pub use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME, Sink, StreamVerifyError, VerifyError};
+pub use compact::{CompactSignet, SeedIdMismatch};
+pub use params::{SEED_LEN, TOP_CACHE_LEN, TOP_CACHE_SLOTS};
 #[cfg(feature = "std")]
 pub use randomness::Randomness;
 
 #[cfg(feature = "std")]
 use coding::parse_selector;
-use content::{hash_message_slice, hash_message_with};
+use content::hash_message_slice;
 use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
@@ -90,36 +89,6 @@ use params::{HtCoords, SecretKey};
 use params::{KEY_LEN, N, SALT_LEN, WIRE_SALT_OFF, ct_eq_48, ensure_init, t_h_msg_fin, t_k_msg};
 #[cfg(feature = "std")]
 use std::io;
-
-/// Error returned by [`SignetId::verify_with`].
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum VerifyError<E> {
-    /// The imprint did not verify against the streamed message.
-    InvalidImprint,
-    /// The streamed message exceeded `u64::MAX` bytes.
-    StreamTooLong,
-    /// The caller's message producer returned an error.
-    Producer(E),
-}
-
-impl<E: fmt::Display> fmt::Display for VerifyError<E> {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
-            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
-            Self::Producer(e) => write!(f, "message producer failed: {e}"),
-        }
-    }
-}
-
-impl<E: Error + 'static> Error for VerifyError<E> {
-    fn source(&self) -> Option<&(dyn Error + 'static)> {
-        match self {
-            Self::Producer(e) => Some(e),
-            Self::InvalidImprint | Self::StreamTooLong => None,
-        }
-    }
-}
 
 /// Error returned by `Signet::imprint_with` and [`CompactSignet::imprint_with_into`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -264,16 +233,45 @@ impl SignetId {
     }
 
     /// Verify an [`Imprint`] over a streamed message in a single forward pass.
-    pub fn verify_with<E>(&self, imprint: &Imprint, feed: impl for<'s> FnMut(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
+    pub fn verify_with<E>(&self, imprint: &Imprint, feed: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<(), VerifyError<E>> {
         let pub_eng = self.engine(Dispatch::OnCore);
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&imprint.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let k_msg = pub_eng.compress_at(&r, t_k_msg());
-        let Some((d_msg, _)) = hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)? else {
+        let Some((d_msg, _)) = blincs_verify::__internal::hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)? else {
             return Err(VerifyError::StreamTooLong);
         };
         let x = pub_eng.compress_at(&d_msg, t_h_msg_fin());
         if verify_core(&pub_eng, self.root(), &x, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
+    }
+
+    /// Single-pass forward-streaming verification consuming a `6,656 B` wire signature
+    /// monotonically via `read_exact` (zero full-signature buffer) while streaming the message
+    /// into [`Sink`] (delegating to standalone `blincs_verify::SignetId::verify_streaming`).
+    ///
+    /// Callback order: reads the 32-byte salt `R`, invokes `feed_message` once, then reads the
+    /// remaining `6,624` signature bytes monotonically. It stops at byte `6,656` without probing
+    /// for EOF; if the framing must contain only one signature, check for trailing bytes yourself.
+    pub fn verify_streaming<R, M>(
+        &self,
+        read_exact: impl FnMut(&mut [u8]) -> Result<(), R>,
+        feed_message: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), M>,
+    ) -> Result<(), StreamVerifyError<R, M>> {
+        blincs_verify::SignetId::from_bytes(&self.bytes).verify_streaming(read_exact, feed_message)
+    }
+}
+
+impl From<blincs_verify::SignetId> for SignetId {
+    #[inline]
+    fn from(id: blincs_verify::SignetId) -> Self {
+        Self::from_bytes(id.as_bytes())
+    }
+}
+
+impl From<SignetId> for blincs_verify::SignetId {
+    #[inline]
+    fn from(id: SignetId) -> Self {
+        blincs_verify::SignetId::from_bytes(id.as_bytes())
     }
 }
 
@@ -383,6 +381,34 @@ impl Signet {
 
     /// Stream-sign a message provided by `feed` (`feed` is invoked twice and verified fail-closed
     /// under `K_salt` to reject concurrent stream mutation).
+    ///
+    /// The higher-ranked `for<'s>` callback bound prevents nested callbacks from swapping two
+    /// sinks across independently scoped invocations, and the `Fn` bound (required because `feed`
+    /// runs twice) prevents directly capturing a `&mut` reader across passes in safe Rust:
+    ///
+    /// ```compile_fail
+    /// use blincs::{Randomness, Signet};
+    ///
+    /// fn cannot_swap(sk: &Signet, rng: &Randomness) {
+    ///     let _ = sk.imprint_with(rng, |outer| {
+    ///         let _ = sk.imprint_with(rng, |inner| {
+    ///             std::mem::swap(outer, inner);
+    ///             Ok::<(), std::io::Error>(())
+    ///         });
+    ///         Ok::<(), std::io::Error>(())
+    ///     });
+    /// }
+    /// ```
+    /// ```compile_fail
+    /// use blincs::{Randomness, Signet};
+    ///
+    /// fn cannot_capture_mut_reader(sk: &Signet, rng: &Randomness, mut cursor: std::io::Cursor<&[u8]>) {
+    ///     let _ = sk.imprint_with(rng, |sink| {
+    ///         std::io::copy(&mut cursor, sink)?;
+    ///         Ok::<(), std::io::Error>(())
+    ///     });
+    /// }
+    /// ```
     pub fn imprint_with<E>(&self, randomness: &Randomness, feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
         let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, &opt_rand, feed)?;

@@ -39,8 +39,8 @@ include = [
 [features]
 default = ["std"]
 # Host `std` support: enables heap-cached wide-SIMD `Signet`, on-disk `Randomness`, and `std::io::Write` for `Sink`.
-# Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M4/M33/M55 `CompactSignet` & `SignetId`.
-std = []
+# Disable (`default-features = false`) for `#![no_std]` zero-allocation Cortex-M33/M55 `CompactSignet` & `SignetId`.
+std = ["blincs-verify/std"]
 # Opt-in physical fault/glitch countermeasure for signing: executes two independent signing passes
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).

@@ -190,7 +190,7 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
     assert_eq!(TOP_CACHE_SLOTS * N, TOP_CACHE_LEN);
     let compact = CompactSignet::from_seed_with_cache_writer(&kp_seed, |slot, node| flash_cache[slot] = *node);
     assert_eq!(compact.id(), host.id());
-    let compact_fast = CompactSignet::from_seed_and_id(&kp_seed, host.id());
+    let compact_fast = CompactSignet::from_seed_and_id(&kp_seed, host.id()).unwrap();
 
     let verify_id = blincs_verify::SignetId::from_bytes(&want_pk);
     let neg_offsets: [usize; 22] = [0, 15, 31, 32, 47, 48, 223, 224, 1500, 3103, 3104, 4127, 4128, 4255, 4256, 5279, 5280, 5407, 5408, 6431, 6432, 6655];
@@ -384,8 +384,6 @@ fn streaming_imprint_with_and_verify_with_reject_mutation() {
 
 #[test]
 fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
-    use std::io::Write;
-
     let dir = std::env::temp_dir().join(format!("blincs_rng_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
@@ -432,25 +430,55 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     assert_ne!(a, b, "ratcheting must produce distinct outputs even on repeated OS bytes");
 
     let kg = Randomness::from_keys_at([1u8; 32], [2u8; 32], 0);
-    assert_ne!(kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]), kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]));
+    let kg_a = kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]);
+    let kg_b = kg.draw_for_keygen_64_with_os([3u8; 32], [4u8; 32]);
+    assert_ne!(kg_a, kg_b);
 
-    // Sink overflow via Write (`?` propagating InvalidData) must still report StreamTooLong (not Producer).
+    // Deterministic ratchet regression vectors (locks exact input framing & output slices for both 32 B and 64 B draws).
+    let det = Randomness::from_keys_at([0x10u8; 32], [0x20u8; 32], 7);
+    let mut in32 = [0u8; 40];
+    in32[..32].copy_from_slice(&[0x33u8; 32]);
+    in32[32..40].copy_from_slice(&7u64.to_le_bytes());
+    let mut want_xof32 = [0u8; 64];
+    convenience::hash_xof(blake3_servil_core::Mode::Keyed(&[0x10u8; 32]), &in32).fill(&mut want_xof32);
+    assert_eq!(det.draw_with_os(Ok([0x33u8; 32])), want_xof32[32..64]);
+    assert_eq!(det.run_key_snapshot(), want_xof32[..32]);
+
+    let mut in64 = [0u8; 72];
+    in64[..32].copy_from_slice(&[0x44u8; 32]);
+    in64[32..64].copy_from_slice(&[0x55u8; 32]);
+    in64[64..72].copy_from_slice(&8u64.to_le_bytes());
+    let mut want_xof64 = [0u8; 96];
+    convenience::hash_xof(blake3_servil_core::Mode::Keyed(&[0x20u8; 32]), &in64).fill(&mut want_xof64);
+    assert_eq!(det.draw_for_keygen_64_with_os([0x44u8; 32], [0x55u8; 32]), want_xof64[32..96]);
+    // Subsequent 64 B keygen draw must ratchet under the updated keygen_key (`want_xof64[..32]`) at counter 9.
+    let mut in64_next = [0u8; 72];
+    in64_next[..32].copy_from_slice(&[0x44u8; 32]);
+    in64_next[32..64].copy_from_slice(&[0x55u8; 32]);
+    in64_next[64..72].copy_from_slice(&9u64.to_le_bytes());
+    let mut want_xof64_next = [0u8; 96];
+    let updated_keygen_key: [u8; 32] = want_xof64[..32].try_into().unwrap();
+    convenience::hash_xof(blake3_servil_core::Mode::Keyed(&updated_keygen_key), &in64_next).fill(&mut want_xof64_next);
+    assert_eq!(det.draw_for_keygen_64_with_os([0x44u8; 32], [0x55u8; 32]), want_xof64_next[32..96]);
+
+    // Short-message hash_message_slice boundary parity across 0..=65 B (catches <=64 B fast-path drift).
+    let hk = [0x5Au8; 32];
+    for len in 0..=65usize {
+        let msg: Vec<u8> = (0..len).map(|i| u8::try_from((i * 37 + 13) & 0xFF).unwrap()).collect();
+        let got = crate::content::hash_message_slice(&hk, &msg);
+        let want = *convenience::hash_with(blake3_servil_core::Mode::Keyed(&hk), &msg).as_bytes();
+        assert_eq!(got, want, "hash_message_slice diverged at len={len}");
+    }
+
+    // Fallible CompactSignet::from_seed_and_id rejects mismatched pk_seed without panicking and supports redacted Debug.
     let host = Signet::from_seed(&test_seed(11));
     let id = host.id();
-    let sig = host.imprint(&rng, b"x");
-    let v_err = id.verify_with(&sig, |sink| -> std::io::Result<()> {
-        sink.set_total_for_test(u64::MAX - 2);
-        sink.write_all(b"12345")?;
-        Ok(())
-    });
-    assert!(matches!(v_err, Err(VerifyError::StreamTooLong)), "expected StreamTooLong, got {v_err:?}");
-
-    // Fallible CompactSignet::try_from_seed_and_id rejects mismatched pk_seed without panicking.
     let mut bad_id_bytes = *id.as_bytes();
     bad_id_bytes[0] ^= 0x01;
     let bad_id = SignetId::from_bytes(&bad_id_bytes);
-    assert_eq!(CompactSignet::try_from_seed_and_id(&test_seed(11), bad_id).err(), Some(crate::SeedIdMismatch));
-    assert!(CompactSignet::try_from_seed_and_id(&test_seed(11), id).is_ok());
+    assert_eq!(CompactSignet::from_seed_and_id(&test_seed(11), bad_id).err(), Some(crate::SeedIdMismatch));
+    let ok_compact = CompactSignet::from_seed_and_id(&test_seed(11), id).unwrap();
+    assert_eq!(format!("{ok_compact:?}"), format!("CompactSignet {{ id: {id:?}, .. }}"));
 
     let _ = std::fs::remove_dir_all(&dir);
 }
