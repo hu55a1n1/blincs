@@ -1,0 +1,90 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "2026-12-17-post-simplify",
+  "repository": "https://github.com/servil-software-factory/blincs",
+  "base_ref": "af3e4f93375447c8e58d27d600cf0bb6747d3464",
+  "candidate_commit": "a8e4ac421c7611b7816747439b03ca69f9bbb8dd",
+  "candidate_bolt_id": "5d720446b9f951e773b6eda95bef82da751fe449f2625312ea9f2d807dabab18",
+  "models": [
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "max_tokens": 64000
+        },
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 256000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high"
+      }
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2,
+      "resolved_budget": {
+        "max_tokens": 128000,
+        "min_output_tokens": 32000,
+        "reasoning": {
+          "effort": "high"
+        },
+        "reasoning_effort": "high"
+      }
+    }
+  ],
+  "prompts": [
+    {
+      "name": "p1-verifier-and-protocol-core",
+      "mode": "git-files",
+      "template": "prompt-template.txt",
+      "paths": [
+        "SPEC.md",
+        "SECURITY.md",
+        "crates/blincs-verify/Cargo.toml",
+        "crates/blincs-verify/src/lib.rs",
+        "src/params.rs",
+        "src/coding.rs",
+        "src/engine.rs",
+        "src/content.rs"
+      ],
+      "bytes": 84014,
+      "lines": 1963,
+      "sha256": "d0b17168f0a912769871b0f54918fe883ecbe4439ae2e4356e668901de71ecb5",
+      "blake3": "875cc7d45cc277c336fa8e1b238cb35b8bf4c9705591d221240f2ec06eb38a2b"
+    },
+    {
+      "name": "p2-signers-randomness-and-controls",
+      "mode": "git-files",
+      "template": "prompt-template.txt",
+      "paths": [
+        "SPEC.md",
+        "SECURITY.md",
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/compact.rs",
+        "src/few_time.rs",
+        "src/one_time.rs",
+        "src/randomness.rs",
+        "tools/domain_sep.py"
+      ],
+      "bytes": 97884,
+      "lines": 2211,
+      "sha256": "5e54135c251b6c18385fafe96380a7464a69a0d59c30cbbd1f2b709e0e5cac9d",
+      "blake3": "f8e0dde8a81df23c80b4fd51459f03b0fa4194ce2306d8d2fd4d646277317683"
+    }
+  ]
+}

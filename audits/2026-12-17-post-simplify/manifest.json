@@ -1,0 +1,58 @@
+{
+  "schema": "ssf-preregistered-audit-v1",
+  "release": "2026-12-17-post-simplify",
+  "repository": "https://github.com/servil-software-factory/blincs",
+  "base_ref": "af3e4f93375447c8e58d27d600cf0bb6747d3464",
+  "candidate_commit": "a8e4ac421c7611b7816747439b03ca69f9bbb8dd",
+  "candidate_bolt_id": "5d720446b9f951e773b6eda95bef82da751fe449f2625312ea9f2d807dabab18",
+  "models": [
+    {
+      "id": "anthropic/claude-fable-5.2",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "google/gemini-4-neon",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    },
+    {
+      "id": "openai/gpt-6.3-astra",
+      "reasoning_effort": "high",
+      "temperature": 0.2
+    }
+  ],
+  "partitions": [
+    {
+      "name": "p1-verifier-and-protocol-core",
+      "template": "prompt-template.txt",
+      "mode": "git-files",
+      "paths": [
+        "SPEC.md",
+        "SECURITY.md",
+        "crates/blincs-verify/Cargo.toml",
+        "crates/blincs-verify/src/lib.rs",
+        "src/params.rs",
+        "src/coding.rs",
+        "src/engine.rs",
+        "src/content.rs"
+      ]
+    },
+    {
+      "name": "p2-signers-randomness-and-controls",
+      "template": "prompt-template.txt",
+      "mode": "git-files",
+      "paths": [
+        "SPEC.md",
+        "SECURITY.md",
+        "Cargo.toml",
+        "src/lib.rs",
+        "src/compact.rs",
+        "src/few_time.rs",
+        "src/one_time.rs",
+        "src/randomness.rs",
+        "tools/domain_sep.py"
+      ]
+    }
+  ]
+}
