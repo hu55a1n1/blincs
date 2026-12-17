@@ -190,7 +190,7 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
     assert_eq!(TOP_CACHE_SLOTS * N, TOP_CACHE_LEN);
     let compact = CompactSignet::from_seed_with_cache_writer(&kp_seed, |slot, node| flash_cache[slot] = *node);
     assert_eq!(compact.id(), host.id());
-    let compact_fast = CompactSignet::from_seed_and_id(&kp_seed, host.id()).unwrap();
+    let compact_fast = CompactSignet::from_seed_and_root(&kp_seed, host.id().root());
 
     let verify_id = blincs_verify::SignetId::from_bytes(&want_pk);
     let neg_offsets: [usize; 22] = [0, 15, 31, 32, 47, 48, 223, 224, 1500, 3103, 3104, 4127, 4128, 4255, 4256, 5279, 5280, 5407, 5408, 6431, 6432, 6655];
@@ -470,17 +470,60 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
         assert_eq!(got, want, "hash_message_slice diverged at len={len}");
     }
 
-    // Fallible CompactSignet::from_seed_and_id rejects mismatched pk_seed without panicking and supports redacted Debug.
+    // CompactSignet::from_seed_and_root derives P from seed directly and supports redacted Debug.
     let host = Signet::from_seed(&test_seed(11));
     let id = host.id();
-    let mut bad_id_bytes = *id.as_bytes();
-    bad_id_bytes[0] ^= 0x01;
-    let bad_id = SignetId::from_bytes(&bad_id_bytes);
-    assert_eq!(CompactSignet::from_seed_and_id(&test_seed(11), bad_id).err(), Some(crate::SeedIdMismatch));
-    let ok_compact = CompactSignet::from_seed_and_id(&test_seed(11), id).unwrap();
+    let ok_compact = CompactSignet::from_seed_and_root(&test_seed(11), id.root());
+    assert_eq!(ok_compact.id(), id);
+    assert_eq!(ok_compact.id().root(), &id.as_bytes()[32..48]);
     assert_eq!(format!("{ok_compact:?}"), format!("CompactSignet {{ id: {id:?}, .. }}"));
 
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+#[should_panic(expected = "C1 root mismatch")]
+fn compact_from_seed_and_bad_root_fails_closed_on_sign() {
+    let seed = test_seed(13);
+    let host = Signet::from_seed(&seed);
+    let mut bad_root = *host.id().root();
+    bad_root[0] ^= 0xFF;
+    let bad_compact = CompactSignet::from_seed_and_root(&seed, &bad_root);
+    let mut out = [0u8; IMPRINT_LEN];
+    let real_root = *host.id().root();
+    bad_compact.imprint_into(&[0x42u8; 32], b"msg", |slot| if slot == 1 { real_root } else { [0u8; N] }, &mut out);
+}
+
+#[cfg(feature = "glitch-hardening")]
+#[test]
+#[should_panic(expected = "two signing passes disagreed")]
+fn glitch_hardening_catches_single_pass_fault() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    let host = Signet::from_seed(&test_seed(12));
+    let mut out = [0u8; IMPRINT_LEN];
+    let pass = AtomicUsize::new(0);
+    crate::finalize_signed_imprint(&host.id(), &[0u8; 32], &mut out, |buf| {
+        buf.fill(0xAA);
+        if pass.fetch_add(1, Ordering::Relaxed) == 1 {
+            buf[IMPRINT_LEN - 1] ^= 0x01;
+        }
+    });
+}
+
+#[cfg(feature = "glitch-hardening")]
+#[test]
+#[should_panic(expected = "two signing passes disagreed")]
+fn glitch_hardening_catches_skipped_second_pass() {
+    use core::sync::atomic::{AtomicUsize, Ordering};
+    let host = Signet::from_seed(&test_seed(12));
+    let mut out = [0u8; IMPRINT_LEN];
+    let pass = AtomicUsize::new(0);
+    crate::finalize_signed_imprint(&host.id(), &[0u8; 32], &mut out, |buf| {
+        if pass.fetch_add(1, Ordering::Relaxed) == 0 {
+            buf.fill(0xAA);
+        }
+        // Simulated fault: pass 2 is skipped completely; zeroing `out` between passes must catch it.
+    });
 }
 
 #[cfg(not(target_arch = "arm"))]

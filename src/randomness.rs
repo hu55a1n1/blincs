@@ -411,12 +411,12 @@ impl Randomness {
     }
 
     /// Draw an indivisible 64-byte keypair seed (`sk_seed(32) || P(32)`) for
-    /// [`crate::Signet::generate`], mixing 64 fresh OS bytes into the ratcheting `keygen_key`
-    /// and returning any OS RNG error fail-closed.
-    pub(crate) fn draw_for_keygen_64(&self) -> io::Result<[u8; 64]> {
-        let os_a = read_os_randomness()?;
-        let os_b = read_os_randomness()?;
-        Ok(self.draw_for_keygen_64_with_os(os_a, os_b))
+    /// [`crate::Signet::generate`], mixing 64 fresh OS bytes into the ratcheting `keygen_key`.
+    /// Panics fail-closed if the OS RNG fails.
+    pub(crate) fn draw_for_keygen_64(&self) -> [u8; 64] {
+        let os_a = read_os_randomness().expect("BLINCS: OS cryptographic randomness failed");
+        let os_b = read_os_randomness().expect("BLINCS: OS cryptographic randomness failed");
+        self.draw_for_keygen_64_with_os(os_a, os_b)
     }
 
     #[cfg(test)]

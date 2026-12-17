@@ -42,7 +42,7 @@ CONTROLS = [
     (
         "Streaming Sink::update feeds bytes into Hasher",
         "crates/blincs-verify/src/lib.rs",
-        "        let _ = self.push(bytes);",
+        "        self.push(bytes);",
         "        let _ = bytes;",
         "streaming_imprint_with_and_verify_with_reject_mutation",
         [],
@@ -50,9 +50,9 @@ CONTROLS = [
     (
         "Streaming Sink::write feeds bytes into Hasher",
         "crates/blincs-verify/src/lib.rs",
-        "        if !self.push(buf) {",
-        "        let _ = buf;\n        if false {",
-        "sink_write_overflow_reports_stream_too_long_not_producer",
+        "        self.push(buf);",
+        "        let _ = buf;",
+        "sink_write_feeds_exact_bytes",
         ["-p", "blincs-verify", "--features", "std"],
     ),
     (
@@ -136,20 +136,12 @@ CONTROLS = [
         ["-p", "blincs-verify", "--lib"],
     ),
     (
-        "CompactSignet::from_seed_and_id rejects mismatched pk_seed",
-        "src/compact.rs",
-        "        if !ct_eq_32(&p, id.p()) {\n            return Err(SeedIdMismatch);\n        }",
-        "        let _ = id;",
-        "randomness_ratchet_and_sink_overflow_reject_fail_closed",
-        [],
-    ),
-    (
-        "hash_message_with checks sink.overflowed before propagating Write error",
+        "Sink::push aborts on u64::MAX byte overflow via checked_add",
         "crates/blincs-verify/src/lib.rs",
-        "    let mut sink = Sink::new(&mut primary, None);\n    let res = produce(&mut sink);\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }\n    res?;",
-        "    let mut sink = Sink::new(&mut primary, None);\n    produce(&mut sink)?;\n    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);\n    if overflowed {\n        return Ok(None);\n    }",
-        "sink_write_overflow_reports_stream_too_long_not_producer",
-        ["-p", "blincs-verify", "--features", "std"],
+        '            u64::try_from(bytes.len()).ok().and_then(|n| self.total_bytes.checked_add(n)).expect("BLINCS: streamed message exceeds u64::MAX bytes");',
+        "            self.total_bytes.wrapping_add(u64::try_from(bytes.len()).unwrap_or(0));",
+        "sink_update_overflow_aborts_fail_closed",
+        ["-p", "blincs-verify", "--lib"],
     ),
     (
         "partition_active_buckets places active buckets in exact (b4, b3, b2, b1) wave order",

@@ -27,7 +27,7 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     Randomness::create(&salt).unwrap();
     let rng = Randomness::initialize(&salt).unwrap();
 
-    let sk = Signet::generate(&rng).unwrap();
+    let sk = Signet::generate(&rng);
     let id = sk.id();
     let reloaded = Signet::from_seed(sk.seed());
     assert_eq!(reloaded.id(), id);
@@ -105,6 +105,8 @@ fn public_api_roundtrip_and_cross_crate_verify() {
     assert_eq!(id.verify_with(&sig, |_| Err(99u32)), Err(blincs::VerifyError::Producer(99)));
 
     let standalone: blincs_verify::SignetId = id.into();
+    assert_eq!(standalone.root(), id.root());
+    assert_eq!(standalone.root(), &id.as_bytes()[32..48]);
     assert_eq!(standalone.verify(msg, sig.as_bytes()), Ok(()));
     assert_eq!(blincs::SignetId::from(standalone), id);
 

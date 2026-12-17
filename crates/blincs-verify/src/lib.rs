@@ -17,7 +17,7 @@ use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 #[cfg(feature = "std")]
-use std::io::{self, ErrorKind, Write};
+use std::io::{self, Write};
 
 const RECHECK_CHUNK_LIMIT: usize = 16_384;
 
@@ -122,30 +122,23 @@ pub struct Sink<'a> {
     hasher: &'a mut convenience::Hasher,
     recheck_hasher: Option<&'a mut convenience::Hasher>,
     total_bytes: u64,
-    overflowed: bool,
 }
 
 impl fmt::Debug for Sink<'_> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Sink").field("total_bytes", &self.total_bytes).field("overflowed", &self.overflowed).finish()
+        f.debug_struct("Sink").field("total_bytes", &self.total_bytes).finish()
     }
 }
 
 impl<'a> Sink<'a> {
     #[inline]
     fn new(hasher: &'a mut convenience::Hasher, recheck_hasher: Option<&'a mut convenience::Hasher>) -> Self {
-        Self { hasher, recheck_hasher, total_bytes: 0, overflowed: false }
+        Self { hasher, recheck_hasher, total_bytes: 0 }
     }
 
-    fn push(&mut self, bytes: &[u8]) -> bool {
-        if self.overflowed {
-            return false;
-        }
-        let Some(total) = u64::try_from(bytes.len()).ok().and_then(|n| self.total_bytes.checked_add(n)) else {
-            self.overflowed = true;
-            return false;
-        };
-        self.total_bytes = total;
+    fn push(&mut self, bytes: &[u8]) {
+        self.total_bytes =
+            u64::try_from(bytes.len()).ok().and_then(|n| self.total_bytes.checked_add(n)).expect("BLINCS: streamed message exceeds u64::MAX bytes");
         if let Some(recheck) = &mut self.recheck_hasher {
             for chunk in bytes.chunks(RECHECK_CHUNK_LIMIT) {
                 self.hasher.update(chunk);
@@ -154,24 +147,21 @@ impl<'a> Sink<'a> {
         } else {
             self.hasher.update(bytes);
         }
-        true
     }
 
     /// Feed a slice of message bytes into the keyed-BLAKE3 stream (`H_MSG` or `H_SALT`).
     ///
-    /// If the cumulative byte count would exceed `u64::MAX`, the sink enters a sticky overflowed
-    /// state and ignores subsequent writes.
+    /// **Crash-Only contract:** panics immediately if the cumulative byte count would exceed
+    /// `u64::MAX` (`18.4` exabytes, BLAKE3's defined length bound).
     pub fn update(&mut self, bytes: &[u8]) {
-        let _ = self.push(bytes);
+        self.push(bytes);
     }
 }
 
 #[cfg(feature = "std")]
 impl Write for Sink<'_> {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
-        if !self.push(buf) {
-            return Err(io::Error::from(ErrorKind::InvalidData));
-        }
+        self.push(buf);
         Ok(buf.len())
     }
 
@@ -181,17 +171,13 @@ impl Write for Sink<'_> {
 }
 
 #[inline(never)]
-fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<([u8; 32], u64)>, E> {
+fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<([u8; 32], u64), E> {
     initialize();
     let mut primary = convenience::Hasher::new(Mode::Keyed(key), None);
     let mut sink = Sink::new(&mut primary, None);
-    let res = produce(&mut sink);
-    let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);
-    if overflowed {
-        return Ok(None);
-    }
-    res?;
-    Ok(Some((*primary.finalize().as_bytes(), total_bytes)))
+    produce(&mut sink)?;
+    let total_bytes = sink.total_bytes;
+    Ok((*primary.finalize().as_bytes(), total_bytes))
 }
 
 /// Error returned by [`SignetId::verify_with`].
@@ -199,8 +185,6 @@ fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'
 pub enum VerifyError<E> {
     /// The signature failed cryptographic verification.
     InvalidImprint,
-    /// The streamed message exceeded `u64::MAX` bytes.
-    StreamTooLong,
     /// The caller's message producer returned an error.
     Producer(E),
 }
@@ -209,7 +193,6 @@ impl<E: fmt::Display> fmt::Display for VerifyError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
-            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
             Self::Producer(e) => write!(f, "message producer failed: {e}"),
         }
     }
@@ -219,7 +202,7 @@ impl<E: Error + 'static> Error for VerifyError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Producer(e) => Some(e),
-            Self::InvalidImprint | Self::StreamTooLong => None,
+            Self::InvalidImprint => None,
         }
     }
 }
@@ -229,8 +212,6 @@ impl<E: Error + 'static> Error for VerifyError<E> {
 pub enum StreamVerifyError<R, M = R> {
     /// The signature failed cryptographic verification.
     InvalidImprint,
-    /// The streamed message exceeded `u64::MAX` bytes.
-    StreamTooLong,
     /// The caller's forward signature reader returned an error.
     Reader(R),
     /// The caller's message producer returned an error.
@@ -241,7 +222,6 @@ impl<R: fmt::Display, M: fmt::Display> fmt::Display for StreamVerifyError<R, M> 
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::InvalidImprint => fmt::Display::fmt(&InvalidImprint, f),
-            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
             Self::Reader(e) => write!(f, "signature reader failed: {e}"),
             Self::Message(e) => write!(f, "message producer failed: {e}"),
         }
@@ -253,7 +233,7 @@ impl<R: Error + 'static, M: Error + 'static> Error for StreamVerifyError<R, M> {
         match self {
             Self::Reader(e) => Some(e),
             Self::Message(e) => Some(e),
-            Self::InvalidImprint | Self::StreamTooLong => None,
+            Self::InvalidImprint => None,
         }
     }
 }
@@ -276,6 +256,12 @@ impl SignetId {
     #[inline]
     pub fn as_bytes(&self) -> &[u8; SIGNET_ID_LEN] {
         &self.bytes
+    }
+
+    /// View the 16-byte layer-2 Merkle root (`PK[32..48]`).
+    #[inline]
+    pub fn root(&self) -> &[u8; N] {
+        self.bytes[KEY_LEN..].try_into().unwrap()
     }
 
     #[inline]
@@ -310,9 +296,7 @@ impl SignetId {
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&sig[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let k_msg = *pub_th.compress_at(&r, t_k_msg()).as_bytes();
-        let Some((d_msg, _)) = hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)? else {
-            return Err(VerifyError::StreamTooLong);
-        };
+        let (d_msg, _) = hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)?;
         let x = *pub_th.compress_at(&d_msg, t_h_msg_fin()).as_bytes();
         if verify_slice_from_x(&pub_th, &root, &x, sig) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
     }
@@ -333,9 +317,7 @@ impl SignetId {
         let mut r = [0u8; SALT_LEN];
         read_exact(&mut r).map_err(StreamVerifyError::Reader)?;
         let k_msg = *pub_th.compress_at(&r, t_k_msg()).as_bytes();
-        let Some((d_msg, _)) = hash_message_with(&k_msg, feed_message).map_err(StreamVerifyError::Message)? else {
-            return Err(StreamVerifyError::StreamTooLong);
-        };
+        let (d_msg, _) = hash_message_with(&k_msg, feed_message).map_err(StreamVerifyError::Message)?;
         let x = *pub_th.compress_at(&d_msg, t_h_msg_fin()).as_bytes();
         let (fors_idx, j) = parse_selector(&x);
         let (trees, leaves) = ht_coords(j);
@@ -1203,7 +1185,7 @@ pub mod __internal {
     }
 
     #[inline]
-    pub fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<Option<([u8; 32], u64)>, E> {
+    pub fn hash_message_with<E>(key: &[u8; 32], produce: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>) -> Result<([u8; 32], u64), E> {
         super::hash_message_with(key, produce)
     }
 
@@ -1218,20 +1200,16 @@ pub mod __internal {
         k_msg: &[u8; 32],
         k_salt: &[u8; 32],
         produce: impl for<'s> FnOnce(&mut Sink<'s>) -> Result<(), E>,
-    ) -> Result<Option<StreamRecheck>, E> {
+    ) -> Result<StreamRecheck, E> {
         initialize();
         let mut primary = convenience::Hasher::new(Mode::Keyed(k_msg), None);
         let mut recheck = convenience::Hasher::new(Mode::Keyed(k_salt), None);
         let mut sink = Sink::new(&mut primary, Some(&mut recheck));
-        let res = produce(&mut sink);
-        let (overflowed, total_bytes) = (sink.overflowed, sink.total_bytes);
-        if overflowed {
-            return Ok(None);
-        }
-        res?;
+        produce(&mut sink)?;
+        let total_bytes = sink.total_bytes;
         let digest = *primary.finalize().as_bytes();
         let recheck_salt = *recheck.finalize().as_bytes();
-        Ok(Some(StreamRecheck { digest, recheck_salt, total_bytes }))
+        Ok(StreamRecheck { digest, recheck_salt, total_bytes })
     }
 }
 
@@ -1255,52 +1233,41 @@ mod tests {
     }
 
     #[test]
-    fn sink_overflow_is_sticky_and_takes_precedence_over_producer_error() {
+    #[should_panic(expected = "exceeds u64::MAX")]
+    fn sink_update_overflow_aborts_fail_closed() {
         let k1 = [0x11u8; 32];
-        let k2 = [0x22u8; 32];
-        // hash_message_with: sticky overflow + overflow precedence over Err("boom").
-        let res = hash_message_with(&k1, |sink| {
+        let _ = hash_message_with(&k1, |sink| {
             sink.total_bytes = u64::MAX - 2;
             sink.update(b"12345");
-            assert!(sink.overflowed);
-            sink.update(b"ignored-after-overflow");
-            assert!(sink.overflowed);
-            Err::<(), &'static str>("boom")
+            Ok::<(), ()>(())
         });
-        assert_eq!(res, Ok(None));
-
-        // hash_message_with_recheck: pass-2 overflow precedence over Err("boom").
-        let res2 = __internal::hash_message_with_recheck(&k1, &k2, |sink| {
-            sink.total_bytes = u64::MAX - 1;
-            sink.update(b"abc");
-            Err::<(), &'static str>("boom")
-        });
-        assert!(matches!(res2, Ok(None)));
     }
 
     #[cfg(feature = "std")]
     #[test]
-    fn sink_write_overflow_reports_stream_too_long_not_producer() {
+    fn sink_write_feeds_exact_bytes() {
         let key = [0x33u8; 32];
-        // Normal Write path hashes the exact bytes fed via std::io::Write.
         let (got, len) = hash_message_with(&key, |sink| -> io::Result<()> {
             sink.write_all(b"hello ")?;
             sink.write_all(b"blincs")?;
             sink.flush()?;
             Ok(())
         })
-        .unwrap()
         .unwrap();
         assert_eq!(len, 12);
         let want = *convenience::hash_with(Mode::Keyed(&key), b"hello blincs").as_bytes();
         assert_eq!(got, want);
+    }
 
-        // Overflow via Write (`?` propagating InvalidData) must still report Ok(None) (StreamTooLong).
-        let over = hash_message_with(&key, |sink| -> io::Result<()> {
+    #[cfg(feature = "std")]
+    #[test]
+    #[should_panic(expected = "exceeds u64::MAX")]
+    fn sink_write_overflow_aborts_fail_closed() {
+        let key = [0x33u8; 32];
+        let _ = hash_message_with(&key, |sink| -> io::Result<()> {
             sink.total_bytes = u64::MAX - 2;
             sink.write_all(b"12345")?;
             Ok(())
         });
-        assert!(matches!(over, Ok(None)), "expected Ok(None) for StreamTooLong, got {over:?}");
     }
 }

@@ -46,13 +46,9 @@ pub(crate) fn derive_r_x_from_stream<E>(
     feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>,
 ) -> Result<([u8; 32], [u8; 32]), ImprintError<E>> {
     let k_salt = sk.derive_k_salt(opt_rand);
-    let Some((r, len1)) = blincs_verify::__internal::hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)? else {
-        return Err(ImprintError::StreamTooLong);
-    };
+    let (r, len1) = blincs_verify::__internal::hash_message_with(&k_salt, &feed).map_err(ImprintError::Producer)?;
     let k_msg = id.derive_k_msg(&r);
-    let Some(recheck) = blincs_verify::__internal::hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(ImprintError::Producer)? else {
-        return Err(ImprintError::StreamTooLong);
-    };
+    let recheck = blincs_verify::__internal::hash_message_with_recheck(&k_msg, &k_salt, &feed).map_err(ImprintError::Producer)?;
     if len1 != recheck.total_bytes || !ct_eq_32(&r, &recheck.recheck_salt) {
         return Err(ImprintError::StreamChanged);
     }

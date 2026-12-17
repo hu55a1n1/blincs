@@ -33,7 +33,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let rng = open_randomness("/var/lib/myapp/blincs.salt")?;
 
     // First-time key generation: persist `saved_seed` privately, distribute `pinned_id`.
-    let publisher = Signet::generate(&rng)?;
+    let publisher = Signet::generate(&rng);
     let saved_seed: [u8; SEED_LEN] = *publisher.seed();
     let pinned_id: [u8; SIGNET_ID_LEN] = *publisher.id().as_bytes();
 

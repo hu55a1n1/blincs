@@ -40,7 +40,7 @@
 //! }
 //! let randomness = Randomness::initialize("/var/lib/myapp/blincs.salt")?;
 //!
-//! let publisher = Signet::generate(&randomness)?;
+//! let publisher = Signet::generate(&randomness);
 //! let seed = *publisher.seed();
 //! let expected_publisher: SignetId = publisher.id();
 //!
@@ -67,7 +67,7 @@ mod randomness;
 mod test;
 
 pub use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME, Sink, StreamVerifyError, VerifyError};
-pub use compact::{CompactSignet, SeedIdMismatch};
+pub use compact::CompactSignet;
 pub use params::{SEED_LEN, TOP_CACHE_LEN, TOP_CACHE_SLOTS};
 #[cfg(feature = "std")]
 pub use randomness::Randomness;
@@ -87,16 +87,12 @@ use one_time::{TopCache, build_top_cache, sign_hypertree_host};
 #[cfg(feature = "std")]
 use params::{HtCoords, SecretKey};
 use params::{KEY_LEN, N, SALT_LEN, WIRE_SALT_OFF, ct_eq_48, ensure_init, t_h_msg_fin, t_k_msg};
-#[cfg(feature = "std")]
-use std::io;
 
 /// Error returned by `Signet::imprint_with` and [`CompactSignet::imprint_with_into`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ImprintError<E> {
     /// The caller's producer returned different bytes on pass 2 than on pass 1.
     StreamChanged,
-    /// The streamed message exceeded `u64::MAX` bytes.
-    StreamTooLong,
     /// The caller's message producer returned an error.
     Producer(E),
 }
@@ -105,7 +101,6 @@ impl<E: fmt::Display> fmt::Display for ImprintError<E> {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::StreamChanged => f.write_str("stream changed between signing passes"),
-            Self::StreamTooLong => f.write_str("streamed message exceeds u64::MAX bytes"),
             Self::Producer(e) => write!(f, "message producer failed: {e}"),
         }
     }
@@ -115,7 +110,7 @@ impl<E: Error + 'static> Error for ImprintError<E> {
     fn source(&self) -> Option<&(dyn Error + 'static)> {
         match self {
             Self::Producer(e) => Some(e),
-            Self::StreamChanged | Self::StreamTooLong => None,
+            Self::StreamChanged => None,
         }
     }
 }
@@ -195,8 +190,9 @@ impl SignetId {
         self.bytes[..KEY_LEN].try_into().unwrap()
     }
 
+    /// View the 16-byte layer-2 Merkle root (`PK[32..48]`).
     #[inline]
-    pub(crate) fn root(&self) -> &[u8; N] {
+    pub fn root(&self) -> &[u8; N] {
         self.bytes[KEY_LEN..].try_into().unwrap()
     }
 
@@ -238,9 +234,7 @@ impl SignetId {
         let mut r = [0u8; SALT_LEN];
         r.copy_from_slice(&imprint.0[WIRE_SALT_OFF..WIRE_SALT_OFF + SALT_LEN]);
         let k_msg = pub_eng.compress_at(&r, t_k_msg());
-        let Some((d_msg, _)) = blincs_verify::__internal::hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)? else {
-            return Err(VerifyError::StreamTooLong);
-        };
+        let (d_msg, _) = blincs_verify::__internal::hash_message_with(&k_msg, feed).map_err(VerifyError::Producer)?;
         let x = pub_eng.compress_at(&d_msg, t_h_msg_fin());
         if verify_core(&pub_eng, self.root(), &x, &imprint.0) { Ok(()) } else { Err(VerifyError::InvalidImprint) }
     }
@@ -276,21 +270,20 @@ impl From<SignetId> for blincs_verify::SignetId {
 }
 
 /// Shared crash-only signature release policy for both `Signet` and `CompactSignet`:
-/// runs `sign_once` (twice with constant-time comparison under `glitch-hardening`) followed by
-/// mandatory pre-release `verify_core`.
+/// runs `sign_once` (twice with buffer reset between passes and constant-time 32-byte BLAKE3
+/// digest comparison under `glitch-hardening`, avoiding a second 6,656 B imprint buffer)
+/// followed by mandatory pre-release `verify_core`.
 #[inline]
 pub(crate) fn finalize_signed_imprint(id: &SignetId, x: &[u8; 32], out: &mut [u8; IMPRINT_LEN], sign_once: impl Fn(&mut [u8; IMPRINT_LEN])) {
     sign_once(out);
     #[cfg(feature = "glitch-hardening")]
     {
-        let mut second = [0u8; IMPRINT_LEN];
-        sign_once(&mut second);
-        let second = core::hint::black_box(&second);
-        let mut diff = 0u8;
-        for i in 0..IMPRINT_LEN {
-            diff |= out[i] ^ second[i];
-        }
-        assert_eq!(core::hint::black_box(diff), 0, "BLINCS glitch-hardening: two signing passes disagreed");
+        let digest1 = *blake3_servil_core::convenience::hash(core::hint::black_box(&out[..])).as_bytes();
+        out.fill(0);
+        let out_pass2 = core::hint::black_box(&mut *out);
+        sign_once(out_pass2);
+        let digest2 = *blake3_servil_core::convenience::hash(core::hint::black_box(&out_pass2[..])).as_bytes();
+        assert!(crate::params::ct_eq_32(&digest1, &digest2), "BLINCS glitch-hardening: two signing passes disagreed");
     }
     let pub_eng = id.engine(Dispatch::OnCore);
     assert!(verify_core(&pub_eng, id.root(), x, out), "BLINCS pre-release self-verify failed");
@@ -341,10 +334,12 @@ pub struct Signet {
 #[cfg(feature = "std")]
 impl Signet {
     /// Generate a fresh `Signet` by drawing 64 fresh bytes `(sk_seed || P)` from `randomness`.
-    pub fn generate(randomness: &Randomness) -> io::Result<Self> {
+    ///
+    /// **Crash-Only contract:** panics immediately if the OS CSPRNG reports an error.
+    pub fn generate(randomness: &Randomness) -> Self {
         ensure_init();
-        let seed = randomness.draw_for_keygen_64()?;
-        Ok(Self::from_seed(&seed))
+        let seed = randomness.draw_for_keygen_64();
+        Self::from_seed(&seed)
     }
 
     /// Deterministically derive a `Signet` (and build its `512 KiB` L2 cache) from an indivisible
