@@ -8,7 +8,7 @@
 //!
 //! Embedded `#![no_std]` signing (`fors_sign_compact`) streams 4 leaves (`2 x 32 B` folded Dual
 //! PRF blocks; upper XOF bytes are never read, native 4-lane Cortex-M55 MVE alignment) through an
-//! `11`-slot (`176 B`) Merkle stack.
+//! `11`-slot (`176 B` pending slots + `16 B` root) Merkle accumulator.
 
 use crate::SignetId;
 use crate::compact::MerkleStack;

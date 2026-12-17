@@ -58,8 +58,8 @@ CONTROLS = [
     (
         "Randomness::initialize atomically rejects symlinks via O_NOFOLLOW",
         "src/randomness.rs",
-        "        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {",
-        "        OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).map_err(|e| {",
+        "    let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {",
+        "    let file = OpenOptions::new().read(true).custom_flags(O_NONBLOCK).open(path).map_err(|e| {",
         "randomness_ratchet_and_sink_overflow_reject_fail_closed",
         [],
     ),
@@ -98,7 +98,7 @@ CONTROLS = [
     (
         "CompactSignet enforces C1 root binding on load",
         "src/compact.rs",
-        '        assert!(ct_eq_16(&cached_root, self.id.root()), "CompactSignet L2 cache C1 root mismatch");',
+        '        if !ct_eq_16(&cached_root, self.id.root()) {\n            out.fill(0);\n            core::hint::black_box(&mut *out);\n            panic!("CompactSignet L2 cache C1 root mismatch");\n        }',
         "        let _ = cached_root;",
         "exhaustive_negative_tamper_and_cache_rules",
         [],
@@ -106,7 +106,7 @@ CONTROLS = [
     (
         "CompactSignet enforces C2 h=7 pruned-subtree check",
         "src/compact.rs",
-        '        assert!(ct_eq_16(&sub_root, &cached_h7), "CompactSignet L2 cache C2 subtree mismatch at h=7");',
+        '        if !ct_eq_16(&sub_root, &cached_h7) {\n            out.fill(0);\n            core::hint::black_box(&mut *out);\n            panic!("CompactSignet L2 cache C2 subtree mismatch at h=7");\n        }',
         "        let _ = cached_h7;",
         "exhaustive_negative_tamper_and_cache_rules",
         [],
@@ -114,7 +114,7 @@ CONTROLS = [
     (
         "CompactSignet enforces C3 upper-cache path integrity against PK root",
         "src/compact.rs",
-        '        assert!(ct_eq_16(&cur, self.id.root()), "CompactSignet L2 cache C3 path integrity mismatch");',
+        '        if !ct_eq_16(&cur, self.id.root()) {\n            out.fill(0);\n            core::hint::black_box(&mut *out);\n            panic!("CompactSignet L2 cache C3 path integrity mismatch");\n        }',
         "        let _ = cur;",
         "exhaustive_negative_tamper_and_cache_rules",
         [],
@@ -122,7 +122,7 @@ CONTROLS = [
     (
         "CompactSignet::imprint_with_into routes through derive_r_x_from_stream recheck",
         "src/compact.rs",
-        "        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;",
+        "        let (r, _, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;",
         "        let _ = feed;\n        let (r, x) = ([0u8; 32], [0u8; 32]);",
         "streaming_imprint_with_and_verify_with_reject_mutation",
         [],

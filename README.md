@@ -47,7 +47,8 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     // Verify against an expected SignetId obtained from a pinned or authenticated channel:
     let expected = SignetId::from_bytes(&pinned_id);
-    let imprint = Imprint::try_from(wire.as_slice())?;
+    let wire_arr: &[u8; IMPRINT_LEN] = wire.as_slice().try_into()?;
+    let imprint = Imprint::from_bytes(wire_arr);
     expected.verify(message, &imprint)?;
     Ok(())
 }

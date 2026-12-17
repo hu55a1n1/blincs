@@ -117,6 +117,7 @@ def main():
             extra_env={"RUSTFLAGS": "-D warnings"},
         )
         run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])
+        run("doctests (no_std)", ["cargo", "test", "-p", "blincs", "--no-default-features", "--doc", *patch_args])
         if not args.blake3_path and not has_git_patch():
             pkg_allow = ["--allow-dirty"] if args.skip_clean_check else []
             run("cargo package workspace", ["cargo", "package", "--workspace", "--locked", *pkg_allow])

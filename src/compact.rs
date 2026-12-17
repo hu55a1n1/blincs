@@ -16,7 +16,8 @@ use crate::params::{
 use crate::{ImprintError, SignetId, Sink, finalize_signed_imprint};
 use core::fmt;
 
-/// Streaming height-`H` binary Merkle accumulator (`16 * H` bytes of stack, zero heap).
+/// Streaming height-`H` binary Merkle accumulator (`16 * (H + 1)` bytes of field storage:
+/// `H` pending sibling slots plus one root node, zero heap).
 /// Shared across `CompactSignet` keygen, compact hypertree subtrees, and compact FORS trees.
 pub(crate) struct MerkleStack<const H: usize> {
     slots: [[u8; N]; H],
@@ -67,11 +68,11 @@ impl<const H: usize> MerkleStack<H> {
 
 /// Zero-allocation `#![no_std]` BLINCS (`SLINCS-128[BLAKE3]`) signing key.
 ///
-/// Key generation streams all `16,384` top-layer leaves through a 14-node (`224 B`) Merkle stack,
-/// optionally writing the `255` upper internal nodes (`h = 7..=14`, `4 KiB`) to external Flash
-/// via [`CompactSignet::from_seed_with_cache_writer`]. Signing recomputes only the `128`-leaf L2
-/// subtree below `h = 7`, enforces Cache Rules C1 (root), C2 (`h = 7` subtree root), and C3
-/// (extracted L2 path hashes to `PK[32..48]`), and runs pre-release `verify_core`.
+/// Key generation streams all `16,384` top-layer leaves through a 14-slot (`224 B` pending slots +
+/// `16 B` root) Merkle accumulator, optionally writing the `255` upper internal nodes (`h = 7..=14`,
+/// `4 KiB`) to external Flash via [`CompactSignet::from_seed_with_cache_writer`]. Signing recomputes
+/// only the `128`-leaf L2 subtree below `h = 7`, enforces Cache Rules C1 (root), C2 (`h = 7`
+/// subtree root), and C3 (extracted L2 path hashes to `PK[32..48]`), and runs pre-release `verify_core`.
 #[derive(Clone)]
 pub struct CompactSignet {
     seed: [u8; SEED_LEN],
@@ -121,8 +122,10 @@ impl CompactSignet {
 
     /// Reconstruct a `CompactSignet` instantaneously from a persisted `(keypair_seed, root)` pair
     /// without recomputing layer 2 (`P` is taken directly from `keypair_seed[32..64]`, making a
-    /// seed/`P` prefix mismatch unwriteable by construction). Any corrupted `root` fails closed on
-    /// cache C1/C2/C3 and pre-release `verify_core`.
+    /// seed/`P` prefix mismatch unwriteable by construction). Note that `root` is not recomputed at
+    /// construction time; treat `id()` as authoritative only when `root` comes from a trusted
+    /// persisted record. Any corrupted `root` fails closed on the first signing call via cache
+    /// C1/C2/C3 and pre-release `verify_core`.
     pub fn from_seed_and_root(seed: &[u8; SEED_LEN], root: &[u8; N]) -> Self {
         ensure_init();
         let (sk, p) = SecretKey::from_keypair_seed(seed);
@@ -158,7 +161,7 @@ impl CompactSignet {
     /// }
     /// ```
     pub fn imprint_into(&self, opt_rand: &[u8; 32], message: &[u8], read_cache_node: impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
-        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
+        let (r, _, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
     }
 
@@ -170,7 +173,7 @@ impl CompactSignet {
         read_cache_node: impl Fn(usize) -> [u8; N],
         out: &mut [u8; IMPRINT_LEN],
     ) -> Result<(), ImprintError<E>> {
-        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;
+        let (r, _, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, opt_rand, feed)?;
         self.sign_from_r_x(&r, &x, &read_cache_node, out);
         Ok(())
     }
@@ -183,7 +186,11 @@ impl CompactSignet {
     fn sign_once(&self, r: &[u8; SALT_LEN], x: &[u8; 32], read_cache_node: &impl Fn(usize) -> [u8; N], out: &mut [u8; IMPRINT_LEN]) {
         // C1: Root binding on load.
         let cached_root = read_cache_node(1);
-        assert!(ct_eq_16(&cached_root, self.id.root()), "CompactSignet L2 cache C1 root mismatch");
+        if !ct_eq_16(&cached_root, self.id.root()) {
+            out.fill(0);
+            core::hint::black_box(&mut *out);
+            panic!("CompactSignet L2 cache C1 root mismatch");
+        }
 
         let pub_eng = self.id.engine(Dispatch::OnCore);
         let sel = parse_selector(x);
@@ -235,7 +242,11 @@ impl CompactSignet {
             &mut out[WIRE_L2_WOTS_OFF..WIRE_L2_WOTS_OFF + WOTS_LAYER_LEN],
         );
         let cached_h7 = read_cache_node(top_heap_slot(COMPACT_CACHE_MIN_H, leaf2 >> COMPACT_CACHE_MIN_H));
-        assert!(ct_eq_16(&sub_root, &cached_h7), "CompactSignet L2 cache C2 subtree mismatch at h=7");
+        if !ct_eq_16(&sub_root, &cached_h7) {
+            out.fill(0);
+            core::hint::black_box(&mut *out);
+            panic!("CompactSignet L2 cache C2 subtree mismatch at h=7");
+        }
         out[WIRE_L2_AUTH_OFF..WIRE_L2_AUTH_OFF + COMPACT_CACHE_MIN_H * N].copy_from_slice(auth_l2_lo.as_flattened());
 
         let mut auth_hi = [[0u8; N]; H_L2 - COMPACT_CACHE_MIN_H];
@@ -253,7 +264,11 @@ impl CompactSignet {
             t_ht_node(2, 0, u8::try_from(COMPACT_CACHE_MIN_H + 1).expect("h <= 14"), 0),
             1u64 << 14,
         );
-        assert!(ct_eq_16(&cur, self.id.root()), "CompactSignet L2 cache C3 path integrity mismatch");
+        if !ct_eq_16(&cur, self.id.root()) {
+            out.fill(0);
+            core::hint::black_box(&mut *out);
+            panic!("CompactSignet L2 cache C3 path integrity mismatch");
+        }
     }
 }
 

@@ -124,11 +124,11 @@ fn canonical_blincs_v2_kat_vectors_verify_slice_and_streaming_and_87_negatives()
         assert_eq!(verify_stream(&id, &msg, &sig), Ok(IMPRINT_LEN), "KAT {i} streaming verify failed");
 
         // 1. Length rejections (4 cases)
-        assert!(SignetId::try_from(&pk[..SIGNET_ID_LEN - 1]).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(&pk[..SIGNET_ID_LEN - 1]).is_err());
         total_neg += 1;
         let mut pk_over = [0u8; SIGNET_ID_LEN + 1];
         pk_over[..SIGNET_ID_LEN].copy_from_slice(&pk);
-        assert!(SignetId::try_from(pk_over.as_slice()).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(pk_over.as_slice()).is_err());
         total_neg += 1;
         assert!(<&[u8; IMPRINT_LEN]>::try_from(&sig[..IMPRINT_LEN - 1]).is_err());
         assert_eq!(verify_stream(&id, &msg, &sig[..IMPRINT_LEN - 1]), Err(StreamVerifyError::Reader("eof")));

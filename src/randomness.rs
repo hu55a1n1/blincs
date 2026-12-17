@@ -198,23 +198,23 @@ mod unix_abi {
 }
 
 #[cfg(unix)]
-fn open_private_regular_file(path: &Path) -> io::Result<File> {
+fn open_private_regular_file(path: &Path) -> io::Result<(File, u32)> {
+    use std::os::unix::fs::{MetadataExt, OpenOptionsExt, PermissionsExt};
     use unix_abi::{ELOOP, O_NOFOLLOW, O_NONBLOCK};
-    let file = {
-        use std::os::unix::fs::OpenOptionsExt;
-        OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {
-            if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
-        })?
-    };
+    let file = OpenOptions::new().read(true).custom_flags(O_NOFOLLOW | O_NONBLOCK).open(path).map_err(|e| {
+        if e.raw_os_error() == Some(ELOOP) { io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must not be a symlink") } else { e }
+    })?;
     let meta = file.metadata()?;
     if !meta.file_type().is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must be a regular file"));
     }
-    use std::os::unix::fs::PermissionsExt;
+    if meta.nlink() != 1 {
+        return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must not have extra hard links"));
+    }
     if meta.permissions().mode() & 0o077 != 0 {
         return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must have no group or world permission bits"));
     }
-    Ok(file)
+    Ok((file, meta.uid()))
 }
 
 #[cfg(any(target_os = "windows", test))]
@@ -227,7 +227,7 @@ pub(crate) fn windows_file_attrs_reject_reparse(attrs: u32) -> io::Result<()> {
 }
 
 #[cfg(target_os = "windows")]
-fn open_private_regular_file(path: &Path) -> io::Result<File> {
+fn open_private_regular_file(path: &Path) -> io::Result<(File, u32)> {
     use std::os::windows::fs::{MetadataExt, OpenOptionsExt};
     const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
     let file = OpenOptions::new().read(true).custom_flags(FILE_FLAG_OPEN_REPARSE_POINT).open(path)?;
@@ -236,7 +236,7 @@ fn open_private_regular_file(path: &Path) -> io::Result<File> {
     if !meta.file_type().is_file() {
         return Err(io::Error::new(ErrorKind::InvalidInput, "BLINCS randomness state path must be a regular file"));
     }
-    Ok(file)
+    Ok((file, 0))
 }
 
 fn parent_dir(path: &Path) -> io::Result<&Path> {
@@ -258,7 +258,7 @@ fn temp_sibling_path(path: &Path) -> io::Result<PathBuf> {
     Ok(parent.join(format!(".{name}.{suffix}.tmp")))
 }
 
-fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN]) -> io::Result<()> {
+fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN], expected_uid: Option<u32>) -> io::Result<()> {
     let mut opts = OpenOptions::new();
     opts.write(true).create_new(true);
     #[cfg(unix)]
@@ -267,16 +267,30 @@ fn write_temp_seed(tmp: &Path, seed: &[u8; SEED_FILE_LEN]) -> io::Result<()> {
         opts.mode(0o600);
     }
     let mut f = opts.open(tmp)?;
-    if let Err(e) = f.write_all(seed).and_then(|()| f.sync_all()) {
+    let res = (|| -> io::Result<()> {
+        #[cfg(unix)]
+        if let Some(uid) = expected_uid {
+            use std::os::unix::fs::MetadataExt;
+            if f.metadata()?.uid() != uid {
+                return Err(io::Error::new(ErrorKind::PermissionDenied, "BLINCS randomness state file must be owned by the signer user"));
+            }
+        }
+        #[cfg(not(unix))]
+        let _ = expected_uid;
+        f.write_all(seed)?;
+        f.sync_all()
+    })();
+    if let Err(e) = res {
+        drop(f);
         let _ = fs::remove_file(tmp);
         return Err(e);
     }
     Ok(())
 }
 
-fn publish_seed_file(path: &Path, seed: &[u8; SEED_FILE_LEN], replace: bool) -> io::Result<()> {
+fn publish_seed_file(path: &Path, seed: &[u8; SEED_FILE_LEN], replace: bool, expected_uid: Option<u32>) -> io::Result<()> {
     let tmp = temp_sibling_path(path)?;
-    write_temp_seed(&tmp, seed)?;
+    write_temp_seed(&tmp, seed, expected_uid)?;
     if replace {
         if let Err(e) = fs::rename(&tmp, path) {
             let _ = fs::remove_file(&tmp);
@@ -332,7 +346,7 @@ impl Randomness {
         let path = path.as_ref();
         let pool = mix_pool(None, &read_os_randomness()?, std::process::id());
         let next_seed = derive_key(CTX_NEXT_SEED, &pool);
-        publish_seed_file(path, &next_seed, false)
+        publish_seed_file(path, &next_seed, false, None)
     }
 
     /// Read the existing 32-byte state file at `path` and mix it with OS randomness,
@@ -343,20 +357,21 @@ impl Randomness {
     ///
     /// Store state files in a private directory owned by the signer user. Only a
     /// regular file of exactly 32 bytes is accepted. Unix rejects symlinks at the
-    /// file path (`O_NOFOLLOW`) and group or world permissions. Windows rejects
+    /// file path (`O_NOFOLLOW`), extra hard links (`st_nlink != 1`), cross-user
+    /// ownership (`st_uid` mismatch), and group or world permissions. Windows rejects
     /// reparse points at the file path. The caller must ensure the Windows directory
     /// grants private access to new files via inherited ACLs; these are not checked.
     /// No parent-directory sync or power-loss guarantee is provided on Windows.
     pub fn initialize(path: impl AsRef<Path>) -> io::Result<Self> {
         ensure_init();
         let path = path.as_ref();
-        let mut f = open_private_regular_file(path)?;
+        let (mut f, prior_uid) = open_private_regular_file(path)?;
         let prior = read_exact_seed(&mut f)?;
         drop(f);
 
         let pool = mix_pool(Some(&prior), &read_os_randomness()?, std::process::id());
         let (next_seed, run_key, keygen_key) = expand_pool(&pool);
-        publish_seed_file(path, &next_seed, true)?;
+        publish_seed_file(path, &next_seed, true, Some(prior_uid))?;
 
         Ok(Self { state: Mutex::new(RatchetState { run_key, keygen_key, count: 0 }) })
     }
@@ -419,8 +434,32 @@ impl Randomness {
         self.draw_for_keygen_64_with_os(os_a, os_b)
     }
 
+    /// Mix a 32-byte message-derived digest (e.g., `D_msg` from a signing call) into both
+    /// fast-key-erasure ratchet keys (`run_key` and `keygen_key`). Under the keyed-BLAKE3 PRF
+    /// assumption, public or predictable messages are not relied upon as an entropy source, while
+    /// confidential or unpredictable signed messages can contribute additional uncertainty even if
+    /// the platform OS CSPRNG is compromised. This supplements, and never replaces, the OS CSPRNG.
+    pub(crate) fn mix_entropy(&self, extra: &[u8; 32]) {
+        ensure_init();
+        let mut st = self.state.lock().expect("randomness state poisoned");
+        let counter = st.count;
+        st.count = st.count.checked_add(1).expect("randomness draw counter exhausted");
+
+        let mut input = [0u8; 40];
+        input[..32].copy_from_slice(extra);
+        input[32..40].copy_from_slice(&counter.to_le_bytes());
+
+        st.run_key = *convenience::hash_with(Mode::Keyed(&st.run_key), &input).as_bytes();
+        st.keygen_key = *convenience::hash_with(Mode::Keyed(&st.keygen_key), &input).as_bytes();
+    }
+
     #[cfg(test)]
     pub(crate) fn run_key_snapshot(&self) -> [u8; 32] {
         self.state.lock().unwrap().run_key
+    }
+
+    #[cfg(test)]
+    pub(crate) fn keygen_key_snapshot(&self) -> [u8; 32] {
+        self.state.lock().unwrap().keygen_key
     }
 }

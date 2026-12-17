@@ -6,14 +6,14 @@
 //!   signature (16-lane FORS + zero-copy 4-wave ping-pong `WOTS-MT` on desktop/server, low-stack
 //!   16-chain `WOTS-MT` chunking on 32-bit ARM).
 //! - [`SignetId::verify_streaming`]: strict single-pass forward-streaming verification consuming
-//!   bytes `0..6656` monotonically with zero full-signature buffer (~1 KiB stack for Cortex-M33/M55).
+//!   bytes `0..6656` monotonically with zero full-signature buffer (~1.5 KiB streaming working
+//!   storage, excluding caller and BLAKE3 kernel frames).
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![forbid(unsafe_code)]
 
 use blake3_servil_core::throughput::TreeHasher;
 use blake3_servil_core::{Hash, Mode, convenience, initialize};
-use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 #[cfg(feature = "std")]
@@ -442,8 +442,9 @@ fn cns_step_u32(x: u32, tz: u32, inv: u32, c: &mut u32, m: &mut u32, r: &mut u32
     *c = if *m > 0 { (c.wrapping_mul(fac) >> tz).wrapping_mul(inv) } else { 0 };
 }
 
-#[inline(always)]
-fn wots_mt_unrank_masks(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
+#[cfg(any(target_arch = "arm", test))]
+#[inline]
+fn wots_mt_unrank_masks_loop(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
     let lo = u64::from_le_bytes([digest16[0], digest16[1], digest16[2], digest16[3], digest16[4], digest16[5], digest16[6], digest16[7]]);
     let hi = u64::from_le_bytes([digest16[8], digest16[9], digest16[10], digest16[11], digest16[12], digest16[13], digest16[14], digest16[15]]);
 
@@ -457,8 +458,58 @@ fn wots_mt_unrank_masks(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
     let (mut c2, mut m2, mut pm2) = (u32::try_from(INIT_C2).expect("C(26,12) < 2^24"), 12u32, 0u64);
     let (mut c3, mut m3, mut pm3) = (u32::try_from(INIT_C3).expect("C(14,9) < 2^11"), 9u32, 0u64);
 
+    for x in (41u32..=63).rev() {
+        let (tz, inv) = odd_inv_u64(x);
+        cns_step_u64(x, tz, inv, &mut c0, &mut m0, &mut r0, &mut pm0);
+    }
+    for x in (27u32..=40).rev() {
+        let (tz, inv) = odd_inv_u64(x);
+        cns_step_u64(x, tz, inv, &mut c0, &mut m0, &mut r0, &mut pm0);
+        cns_step_u64(x, tz, inv, &mut c1, &mut m1, &mut r1, &mut pm1);
+    }
+    let (mut c0s, mut r0s) = (u32::try_from(c0).expect("c0 < 2^25"), u32::try_from(r0).expect("r0 < 2^25"));
+    let (mut c1s, mut r1s) = (u32::try_from(c1).expect("c1 < 2^25"), u32::try_from(r1).expect("r1 < 2^25"));
+    for x in (15u32..=26).rev() {
+        let (tz, inv) = odd_inv_u32(x);
+        cns_step_u32(x, tz, inv, &mut c0s, &mut m0, &mut r0s, &mut pm0);
+        cns_step_u32(x, tz, inv, &mut c1s, &mut m1, &mut r1s, &mut pm1);
+        cns_step_u32(x, tz, inv, &mut c2, &mut m2, &mut r2, &mut pm2);
+    }
+    for x in (1u32..=14).rev() {
+        let (tz, inv) = odd_inv_u32(x);
+        cns_step_u32(x, tz, inv, &mut c0s, &mut m0, &mut r0s, &mut pm0);
+        cns_step_u32(x, tz, inv, &mut c1s, &mut m1, &mut r1s, &mut pm1);
+        cns_step_u32(x, tz, inv, &mut c2, &mut m2, &mut r2, &mut pm2);
+        cns_step_u32(x, tz, inv, &mut c3, &mut m3, &mut r3, &mut pm3);
+    }
+    pm0 |= u64::from(m0 > 0);
+    pm1 |= u64::from(m1 > 0);
+    pm2 |= u64::from(m2 > 0);
+    pm3 |= u64::from(m3 > 0);
+    (pm0, pm1, pm2, pm3)
+}
+
+#[inline(always)]
+fn wots_mt_unrank_masks(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
+    #[cfg(target_arch = "arm")]
+    {
+        wots_mt_unrank_masks_loop(digest16)
+    }
     #[cfg(not(target_arch = "arm"))]
     {
+        let lo = u64::from_le_bytes([digest16[0], digest16[1], digest16[2], digest16[3], digest16[4], digest16[5], digest16[6], digest16[7]]);
+        let hi = u64::from_le_bytes([digest16[8], digest16[9], digest16[10], digest16[11], digest16[12], digest16[13], digest16[14], digest16[15]]);
+
+        let mut r0 = lo & ((1u64 << 57) - 1);
+        let mut r1 = ((lo >> 57) | (hi << 7)) & ((1u64 << 35) - 1);
+        let mut r2 = u32::try_from((hi >> 28) & ((1u64 << 24) - 1)).expect("24-bit rank");
+        let mut r3 = u32::try_from((hi >> 52) & ((1u64 << 12) - 1)).expect("12-bit rank");
+
+        let (mut c0, mut m0, mut pm0) = (INIT_C0, 23u32, 0u64);
+        let (mut c1, mut m1, mut pm1) = (INIT_C1, 14u32, 0u64);
+        let (mut c2, mut m2, mut pm2) = (u32::try_from(INIT_C2).expect("C(26,12) < 2^24"), 12u32, 0u64);
+        let (mut c3, mut m3, mut pm3) = (u32::try_from(INIT_C3).expect("C(14,9) < 2^11"), 9u32, 0u64);
+
         macro_rules! step1 {
             ($($x:literal),*) => { $( { const P: (u32, u64) = odd_inv_u64($x); cns_step_u64($x, P.0, P.1, &mut c0, &mut m0, &mut r0, &mut pm0); } )* };
         }
@@ -477,39 +528,13 @@ fn wots_mt_unrank_masks(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
         }
         step3!(26, 25, 24, 23, 22, 21, 20, 19, 18, 17, 16, 15);
         step4!(14, 13, 12, 11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1);
+
+        pm0 |= u64::from(m0 > 0);
+        pm1 |= u64::from(m1 > 0);
+        pm2 |= u64::from(m2 > 0);
+        pm3 |= u64::from(m3 > 0);
+        (pm0, pm1, pm2, pm3)
     }
-    #[cfg(target_arch = "arm")]
-    {
-        for x in (41u32..=63).rev() {
-            let (tz, inv) = odd_inv_u64(x);
-            cns_step_u64(x, tz, inv, &mut c0, &mut m0, &mut r0, &mut pm0);
-        }
-        for x in (27u32..=40).rev() {
-            let (tz, inv) = odd_inv_u64(x);
-            cns_step_u64(x, tz, inv, &mut c0, &mut m0, &mut r0, &mut pm0);
-            cns_step_u64(x, tz, inv, &mut c1, &mut m1, &mut r1, &mut pm1);
-        }
-        let (mut c0s, mut r0s) = (u32::try_from(c0).expect("c0 < 2^25"), u32::try_from(r0).expect("r0 < 2^25"));
-        let (mut c1s, mut r1s) = (u32::try_from(c1).expect("c1 < 2^25"), u32::try_from(r1).expect("r1 < 2^25"));
-        for x in (15u32..=26).rev() {
-            let (tz, inv) = odd_inv_u32(x);
-            cns_step_u32(x, tz, inv, &mut c0s, &mut m0, &mut r0s, &mut pm0);
-            cns_step_u32(x, tz, inv, &mut c1s, &mut m1, &mut r1s, &mut pm1);
-            cns_step_u32(x, tz, inv, &mut c2, &mut m2, &mut r2, &mut pm2);
-        }
-        for x in (1u32..=14).rev() {
-            let (tz, inv) = odd_inv_u32(x);
-            cns_step_u32(x, tz, inv, &mut c0s, &mut m0, &mut r0s, &mut pm0);
-            cns_step_u32(x, tz, inv, &mut c1s, &mut m1, &mut r1s, &mut pm1);
-            cns_step_u32(x, tz, inv, &mut c2, &mut m2, &mut r2, &mut pm2);
-            cns_step_u32(x, tz, inv, &mut c3, &mut m3, &mut r3, &mut pm3);
-        }
-    }
-    pm0 |= u64::from(m0 > 0);
-    pm1 |= u64::from(m1 > 0);
-    pm2 |= u64::from(m2 > 0);
-    pm3 |= u64::from(m3 > 0);
-    (pm0, pm1, pm2, pm3)
 }
 
 #[cfg(not(target_arch = "arm"))]
@@ -1067,16 +1092,6 @@ impl AsRef<[u8]> for SignetId {
     }
 }
 
-impl TryFrom<&[u8]> for SignetId {
-    type Error = TryFromSliceError;
-
-    #[inline]
-    fn try_from(slice: &[u8]) -> Result<Self, Self::Error> {
-        let arr: &[u8; SIGNET_ID_LEN] = slice.try_into()?;
-        Ok(Self::from_bytes(arr))
-    }
-}
-
 impl fmt::Debug for SignetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SignetId").field(&self.bytes).finish()
@@ -1151,6 +1166,10 @@ pub mod __internal {
         super::parse_selector(x)
     }
     #[inline]
+    pub fn ht_coords(j: u32) -> ([u32; HT_LAYERS], [u16; HT_LAYERS]) {
+        super::ht_coords(j)
+    }
+    #[inline]
     pub fn ct_eq_16(a: &[u8; N], b: &[u8; N]) -> bool {
         super::ct_eq_16(a, b)
     }
@@ -1217,6 +1236,7 @@ pub mod __internal {
 mod tests {
     use super::*;
 
+    #[cfg(not(target_arch = "arm"))]
     #[test]
     fn arm_low_stack_wots_matches_wide_slice_path() {
         initialize();
@@ -1230,6 +1250,29 @@ mod tests {
         let wide = verify_wots_slice(&pub_th, 1, 1000, 123, &digest, &wire);
         let low = verify_wots_slice_low_stack(&pub_th, 1, 1000, 123, &digest, &wire);
         assert_eq!(wide, low);
+    }
+
+    #[cfg(not(target_arch = "arm"))]
+    #[test]
+    fn arm_loop_cns_unrank_matches_unrolled_masks() {
+        let mut st = 0x9E37_79B9_7F4A_7C15u64;
+        for case in 0..2_000usize {
+            let mut dig = [0u8; N];
+            if case == 0 {
+                dig = [0x00; N];
+            } else if case == 1 {
+                dig = [0xFF; N];
+            } else if case < 130 {
+                let bit = case - 2;
+                dig[bit / 8] = 1u8 << (bit % 8);
+            } else {
+                for chunk in dig.chunks_exact_mut(8) {
+                    st = st.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    chunk.copy_from_slice(&st.to_le_bytes());
+                }
+            }
+            assert_eq!(wots_mt_unrank_masks_loop(&dig), wots_mt_unrank_masks(&dig), "mismatch at case {case}");
+        }
     }
 
     #[test]

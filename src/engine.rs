@@ -96,6 +96,9 @@ impl HashEngine {
         assert_eq!(init.len(), out.len());
         assert_eq!(base_counters.len(), out.len());
         assert!(steps <= u32::from(WOTS_STEPS));
+        for &ctr in base_counters {
+            assert!((ctr & 3) + u64::from(steps) <= u64::from(WOTS_STEPS));
+        }
         self.hasher.compress_chains_16_trunc16(init, base_counters, steps, out);
     }
 
@@ -105,6 +108,7 @@ impl HashEngine {
     pub(crate) fn compress_chains_16_strided(&self, init: &[[u8; 16]], start_counter: u64, lane_stride: u32, steps: u32, out: &mut [[u8; N]]) {
         assert_eq!(init.len(), out.len());
         assert!(steps <= u32::from(WOTS_STEPS));
+        assert!((start_counter & 3) + u64::from(steps) <= u64::from(WOTS_STEPS));
         self.hasher.compress_chains_16_strided_trunc16(init, start_counter, lane_stride, steps, out);
     }
 }

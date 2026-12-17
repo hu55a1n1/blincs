@@ -10,8 +10,10 @@
 //!   compression at 58-bit counter `t in [2^54, 2^58)` (`flags = 0x1B`), bit-for-bit identical to
 //!   `b3sum --keyed --raw --seek (64 * t)`.
 //! - **Constant compression counts (zero grinding):** verifying a `0..=64 B` message takes exactly
-//!   `560` BLAKE3 compressions; full-cache (`512 KiB`) signing takes `240,831` compressions
-//!   (cached `sk_prf`; `240,832` without `sk_prf` caching).
+//!   `560` BLAKE3 compressions; full-cache (`512 KiB`) signature construction takes `240,831`
+//!   compressions with cached `sk_prf` (`240,832` without `sk_prf` caching), plus `+14` C3 path
+//!   validation and `+557` mandatory pre-release `verify_core` (`241,402` end-to-end default host
+//!   signing compressions, excluding RNG and optional `glitch-hardening`).
 //! - **Signing budget:** budgeted for `10^9` signatures per key (`133.05` bits FORS occupancy at
 //!   `U = 10^{15}` keys, `143.45` bits single-user; graceful degradation to `69.65` bits at `100x`
 //!   overrun `10^{11}` signatures across `10^{15}` keys).
@@ -30,6 +32,8 @@
 //! pre-release `verify_core`.
 //!
 //! ```no_run
+//! # #[cfg(feature = "std")]
+//! # {
 //! use std::io::ErrorKind;
 //! use blincs::{Randomness, Signet, SignetId};
 //!
@@ -47,6 +51,7 @@
 //! let publisher = Signet::from_seed(&seed);
 //! let imprint = publisher.imprint(&randomness, b"hello, world");
 //! expected_publisher.verify(b"hello, world", &imprint)?;
+//! # }
 //! # Ok::<(), Box<dyn std::error::Error>>(())
 //! ```
 
@@ -75,7 +80,6 @@ pub use randomness::Randomness;
 #[cfg(feature = "std")]
 use coding::parse_selector;
 use content::hash_message_slice;
-use core::array::TryFromSliceError;
 use core::error::Error;
 use core::fmt;
 use engine::{Dispatch, HashEngine};
@@ -137,16 +141,6 @@ impl AsRef<[u8]> for Imprint {
     #[inline]
     fn as_ref(&self) -> &[u8] {
         &self.0
-    }
-}
-
-impl TryFrom<&[u8]> for Imprint {
-    type Error = TryFromSliceError;
-
-    #[inline]
-    fn try_from(slice: &[u8]) -> Result<Self, Self::Error> {
-        let arr: &[u8; IMPRINT_LEN] = slice.try_into()?;
-        Ok(Self(*arr))
     }
 }
 
@@ -272,7 +266,8 @@ impl From<SignetId> for blincs_verify::SignetId {
 /// Shared crash-only signature release policy for both `Signet` and `CompactSignet`:
 /// runs `sign_once` (twice with buffer reset between passes and constant-time 32-byte BLAKE3
 /// digest comparison under `glitch-hardening`, avoiding a second 6,656 B imprint buffer)
-/// followed by mandatory pre-release `verify_core`.
+/// followed by mandatory pre-release `verify_core`. Wipes `out` before panicking on any failure
+/// so a rejected or faulted signature is never left behind in a caller-owned buffer.
 #[inline]
 pub(crate) fn finalize_signed_imprint(id: &SignetId, x: &[u8; 32], out: &mut [u8; IMPRINT_LEN], sign_once: impl Fn(&mut [u8; IMPRINT_LEN])) {
     sign_once(out);
@@ -283,10 +278,18 @@ pub(crate) fn finalize_signed_imprint(id: &SignetId, x: &[u8; 32], out: &mut [u8
         let out_pass2 = core::hint::black_box(&mut *out);
         sign_once(out_pass2);
         let digest2 = *blake3_servil_core::convenience::hash(core::hint::black_box(&out_pass2[..])).as_bytes();
-        assert!(crate::params::ct_eq_32(&digest1, &digest2), "BLINCS glitch-hardening: two signing passes disagreed");
+        if !crate::params::ct_eq_32(&digest1, &digest2) {
+            out.fill(0);
+            core::hint::black_box(&mut *out);
+            panic!("BLINCS glitch-hardening: two signing passes disagreed");
+        }
     }
     let pub_eng = id.engine(Dispatch::OnCore);
-    assert!(verify_core(&pub_eng, id.root(), x, out), "BLINCS pre-release self-verify failed");
+    if !verify_core(&pub_eng, id.root(), x, out) {
+        out.fill(0);
+        core::hint::black_box(&mut *out);
+        panic!("BLINCS pre-release self-verify failed");
+    }
 }
 
 impl PartialEq for SignetId {
@@ -301,16 +304,6 @@ impl AsRef<[u8]> for SignetId {
     #[inline]
     fn as_ref(&self) -> &[u8] {
         &self.bytes
-    }
-}
-
-impl TryFrom<&[u8]> for SignetId {
-    type Error = TryFromSliceError;
-
-    #[inline]
-    fn try_from(slice: &[u8]) -> Result<Self, Self::Error> {
-        let arr: &[u8; SIGNET_ID_LEN] = slice.try_into()?;
-        Ok(Self::from_bytes(arr))
     }
 }
 
@@ -371,7 +364,9 @@ impl Signet {
     /// production signers with `panic = "abort"` and never wrap signing in `catch_unwind`.
     pub fn imprint(&self, randomness: &Randomness, message: &[u8]) -> Imprint {
         let opt_rand = randomness.draw();
-        self.imprint_with_opt_rand(&opt_rand, message)
+        let (r, d_msg, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, &opt_rand, message);
+        randomness.mix_entropy(&d_msg);
+        self.sign_from_r_x(&r, &x)
     }
 
     /// Stream-sign a message provided by `feed` (`feed` is invoked twice and verified fail-closed
@@ -406,12 +401,14 @@ impl Signet {
     /// ```
     pub fn imprint_with<E>(&self, randomness: &Randomness, feed: impl for<'s> Fn(&mut Sink<'s>) -> Result<(), E>) -> Result<Imprint, ImprintError<E>> {
         let opt_rand = randomness.draw();
-        let (r, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, &opt_rand, feed)?;
+        let (r, d_msg, x) = crate::content::derive_r_x_from_stream(&self.sk, &self.id, &opt_rand, feed)?;
+        randomness.mix_entropy(&d_msg);
         Ok(self.sign_from_r_x(&r, &x))
     }
 
+    #[cfg(test)]
     pub(crate) fn imprint_with_opt_rand(&self, opt_rand: &[u8; 32], message: &[u8]) -> Imprint {
-        let (r, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
+        let (r, _, x) = crate::content::derive_r_x_from_slice(&self.sk, &self.id, opt_rand, message);
         self.sign_from_r_x(&r, &x)
     }
 

@@ -5,7 +5,7 @@ use blake3_servil_core::{Hash, initialize};
 // constant-time helpers from standalone `blincs-verify`.
 pub(crate) use blincs_verify::__internal::{
     FORS_A, FORS_K, FORS_RECORD_LEN, H_L0, H_L1, H_L2, HT_LAYERS, HYPER_MASK, KEY_LEN, N, SALT_LEN, WIRE_FORS_OFF, WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF,
-    WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, ct_eq_16, ct_eq_48,
+    WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, ct_eq_16, ct_eq_48, ht_coords,
     t_fors_leaf, t_fors_node, t_fors_quad, t_h_msg_fin, t_ht_node, t_k_msg, t_wots_chain, t_wots_quad,
 };
 pub(crate) use blincs_verify::{IMPRINT_LEN, SIGNET_ID_LEN};
@@ -86,15 +86,48 @@ const _: () = {
     assert!(WIRE_SALT_OFF == 0 && WIRE_FORS_OFF == 32 && WIRE_L0_WOTS_OFF == 3_104 && WIRE_L0_AUTH_OFF == 4_128);
     assert!(WIRE_L1_WOTS_OFF == 4_256 && WIRE_L1_AUTH_OFF == 5_280 && WIRE_L2_WOTS_OFF == 5_408 && WIRE_L2_AUTH_OFF == 6_432);
     assert!(IMPRINT_LEN == 6_656);
-    assert!(t_sk_prf() < MAX_STD_XOF_COUNTER);
-    assert!(t_fors_prf(HYPER_MASK, 15, 1_023) < MAX_STD_XOF_COUNTER);
-    assert!(t_fors_leaf(HYPER_MASK, 15, 2_047) < MAX_STD_XOF_COUNTER);
-    assert!(t_fors_node(HYPER_MASK, 15, 11, 1_023) < MAX_STD_XOF_COUNTER);
-    assert!(t_fors_quad(HYPER_MASK, 1, 0) < MAX_STD_XOF_COUNTER);
-    assert!(t_wots_prf(2, (1u32 << 22) - 1, 16_383, 31) < MAX_STD_XOF_COUNTER);
-    assert!(t_wots_chain(2, (1u32 << 22) - 1, 16_383, 63, 3) < MAX_STD_XOF_COUNTER);
-    assert!(t_wots_quad(2, (1u32 << 22) - 1, 16_383, 2, 0) < MAX_STD_XOF_COUNTER);
-    assert!(t_ht_node(2, (1u32 << 22) - 1, 14, 8_191) < MAX_STD_XOF_COUNTER);
+    // Verify exact domain nibble (bits [57:54]), < 2^58, AND pairwise field disjointness across
+    // the FULL bitmasks (OR over all legal values, including non-all-ones maxima like 2, 11, 14).
+    const PAYLOAD_MASK: u64 = (1u64 << 54) - 1;
+    assert!(t_k_msg() >> 54 == 0x1 && t_h_msg_fin() >> 54 == 0x2 && t_kdf_salt() >> 54 == 0x3 && t_sk_prf() >> 54 == 0xC);
+    assert!(t_fors_prf(HYPER_MASK, 15, 1_023) < MAX_STD_XOF_COUNTER && (t_fors_prf(HYPER_MASK, 15, 1_023) >> 54) == 0x4);
+    assert!((t_fors_prf(HYPER_MASK, 0, 0) & t_fors_prf(0, 15, 0) & PAYLOAD_MASK) == 0);
+    assert!((t_fors_prf(HYPER_MASK, 15, 0) & t_fors_prf(0, 0, 1_023) & PAYLOAD_MASK) == 0);
+    assert!(t_fors_leaf(HYPER_MASK, 15, 2_047) < MAX_STD_XOF_COUNTER && (t_fors_leaf(HYPER_MASK, 15, 2_047) >> 54) == 0x5);
+    assert!((t_fors_leaf(HYPER_MASK, 0, 0) & t_fors_leaf(0, 15, 0) & PAYLOAD_MASK) == 0);
+    assert!((t_fors_leaf(HYPER_MASK, 15, 0) & t_fors_leaf(0, 0, 2_047) & PAYLOAD_MASK) == 0);
+    let fors_h_mask = (t_fors_node(0, 0, 11, 0) | t_fors_node(0, 0, 4, 0)) & PAYLOAD_MASK; // 0b1011 | 0b0100 = 0b1111
+    assert!(t_fors_node(HYPER_MASK, 15, 11, 1_023) < MAX_STD_XOF_COUNTER && (t_fors_node(HYPER_MASK, 15, 11, 1_023) >> 54) == 0x6);
+    assert!((t_fors_node(HYPER_MASK, 0, 0, 0) & t_fors_node(0, 15, 0, 0) & PAYLOAD_MASK) == 0);
+    assert!(((t_fors_node(HYPER_MASK, 15, 0, 0) & PAYLOAD_MASK) & fors_h_mask) == 0);
+    assert!((((t_fors_node(HYPER_MASK, 15, 0, 0) & PAYLOAD_MASK) | fors_h_mask) & (t_fors_node(0, 0, 0, 1_023) & PAYLOAD_MASK)) == 0);
+    assert!(t_fors_quad(HYPER_MASK, 1, 3) < MAX_STD_XOF_COUNTER && (t_fors_quad(HYPER_MASK, 1, 3) >> 54) == 0x7);
+    assert!((t_fors_quad(HYPER_MASK, 0, 0) & t_fors_quad(0, 1, 0) & PAYLOAD_MASK) == 0);
+    assert!((t_fors_quad(HYPER_MASK, 1, 0) & t_fors_quad(0, 0, 3) & PAYLOAD_MASK) == 0);
+    let wprf_l_mask = (t_wots_prf(2, 0, 0, 0) | t_wots_prf(1, 0, 0, 0)) & PAYLOAD_MASK; // 0b10 | 0b01 = 0b11
+    assert!(t_wots_prf(2, (1u32 << 22) - 1, 16_383, 31) < MAX_STD_XOF_COUNTER && (t_wots_prf(2, (1u32 << 22) - 1, 16_383, 31) >> 54) == 0x8);
+    assert!((wprf_l_mask & (t_wots_prf(0, (1u32 << 22) - 1, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wprf_l_mask | (t_wots_prf(0, (1u32 << 22) - 1, 0, 0) & PAYLOAD_MASK)) & (t_wots_prf(0, 0, 16_383, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wprf_l_mask | (t_wots_prf(0, (1u32 << 22) - 1, 16_383, 0) & PAYLOAD_MASK)) & (t_wots_prf(0, 0, 0, 31) & PAYLOAD_MASK)) == 0);
+    let wch_l_mask = (t_wots_chain(2, 0, 0, 0, 0) | t_wots_chain(1, 0, 0, 0, 0)) & PAYLOAD_MASK;
+    assert!(t_wots_chain(2, (1u32 << 22) - 1, 16_383, 63, 3) < MAX_STD_XOF_COUNTER && (t_wots_chain(2, (1u32 << 22) - 1, 16_383, 63, 3) >> 54) == 0x9);
+    assert!((wch_l_mask & (t_wots_chain(0, (1u32 << 22) - 1, 0, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wch_l_mask | (t_wots_chain(0, (1u32 << 22) - 1, 0, 0, 0) & PAYLOAD_MASK)) & (t_wots_chain(0, 0, 16_383, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wch_l_mask | (t_wots_chain(0, (1u32 << 22) - 1, 16_383, 0, 0) & PAYLOAD_MASK)) & (t_wots_chain(0, 0, 0, 63, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wch_l_mask | (t_wots_chain(0, (1u32 << 22) - 1, 16_383, 63, 0) & PAYLOAD_MASK)) & (t_wots_chain(0, 0, 0, 0, 3) & PAYLOAD_MASK)) == 0);
+    let wq_l_mask = (t_wots_quad(2, 0, 0, 0, 0) | t_wots_quad(1, 0, 0, 0, 0)) & PAYLOAD_MASK;
+    let wq_lvl_mask = (t_wots_quad(0, 0, 0, 2, 0) | t_wots_quad(0, 0, 0, 1, 0)) & PAYLOAD_MASK;
+    assert!(t_wots_quad(2, (1u32 << 22) - 1, 16_383, 2, 15) < MAX_STD_XOF_COUNTER && (t_wots_quad(2, (1u32 << 22) - 1, 16_383, 2, 15) >> 54) == 0xA);
+    assert!((wq_l_mask & (t_wots_quad(0, (1u32 << 22) - 1, 0, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wq_l_mask | (t_wots_quad(0, (1u32 << 22) - 1, 0, 0, 0) & PAYLOAD_MASK)) & (t_wots_quad(0, 0, 16_383, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((wq_l_mask | (t_wots_quad(0, (1u32 << 22) - 1, 16_383, 0, 0) & PAYLOAD_MASK)) & wq_lvl_mask) == 0);
+    assert!(((wq_l_mask | (t_wots_quad(0, (1u32 << 22) - 1, 16_383, 0, 0) & PAYLOAD_MASK) | wq_lvl_mask) & (t_wots_quad(0, 0, 0, 0, 15) & PAYLOAD_MASK)) == 0);
+    let ht_l_mask = (t_ht_node(2, 0, 0, 0) | t_ht_node(1, 0, 0, 0)) & PAYLOAD_MASK;
+    let ht_h_mask = (t_ht_node(0, 0, 14, 0) | t_ht_node(0, 0, 1, 0)) & PAYLOAD_MASK; // 0b1110 | 0b0001 = 0b1111
+    assert!(t_ht_node(2, (1u32 << 22) - 1, 14, 8_191) < MAX_STD_XOF_COUNTER && (t_ht_node(2, (1u32 << 22) - 1, 14, 8_191) >> 54) == 0xB);
+    assert!((ht_l_mask & (t_ht_node(0, (1u32 << 22) - 1, 0, 0) & PAYLOAD_MASK)) == 0);
+    assert!(((ht_l_mask | (t_ht_node(0, (1u32 << 22) - 1, 0, 0) & PAYLOAD_MASK)) & ht_h_mask) == 0);
+    assert!(((ht_l_mask | (t_ht_node(0, (1u32 << 22) - 1, 0, 0) & PAYLOAD_MASK) | ht_h_mask) & (t_ht_node(0, 0, 0, 8_191) & PAYLOAD_MASK)) == 0);
 };
 
 #[inline]
@@ -172,13 +205,8 @@ impl HtCoords {
     #[inline]
     pub(crate) fn from_j(j: u32) -> Self {
         let j = j & HYPER_MASK;
-        let leaf0 = u16::try_from(j & 0xFF).expect("leaf0 < 256");
-        let tree0 = j >> H_L0;
-        let leaf1 = u16::try_from(tree0 & 0xFF).expect("leaf1 < 256");
-        let tree1 = tree0 >> H_L1;
-        let leaf2 = u16::try_from(tree1).expect("leaf2 < 16384");
-        let tree2 = 0u32;
-        Self { j, tree: [tree0, tree1, tree2], leaf: [leaf0, leaf1, leaf2] }
+        let (tree, leaf) = ht_coords(j);
+        Self { j, tree, leaf }
     }
 }
 

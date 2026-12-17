@@ -79,7 +79,7 @@ fn no_std_compact_kat_streaming_and_87_negatives() {
             .unwrap();
         assert_eq!(stream_sig, want_sig, "no_std CompactSignet stream mismatch on KAT vector {i}");
 
-        let imp = Imprint::try_from(want_sig.as_slice()).unwrap();
+        let imp = Imprint::from_bytes(&want_sig);
         assert_eq!(compact.id().verify(&msg, &imp), Ok(()));
         assert_eq!(compact.id().verify_bytes(&msg, &want_sig), Ok(()));
         assert_eq!(
@@ -127,10 +127,10 @@ fn no_std_compact_kat_streaming_and_87_negatives() {
         pk_plus.push(0);
         let mut sig_plus = want_sig.to_vec();
         sig_plus.push(0);
-        assert!(SignetId::try_from(&want_pk[..SIGNET_ID_LEN - 1]).is_err());
-        assert!(SignetId::try_from(pk_plus.as_slice()).is_err());
-        assert!(Imprint::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
-        assert!(Imprint::try_from(sig_plus.as_slice()).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(&want_pk[..SIGNET_ID_LEN - 1]).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(pk_plus.as_slice()).is_err());
+        assert!(<&[u8; IMPRINT_LEN]>::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
+        assert!(<&[u8; IMPRINT_LEN]>::try_from(sig_plus.as_slice()).is_err());
         neg_count += 4;
     }
     assert_eq!(neg_count, 87);

@@ -240,10 +240,10 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
         pk_plus.push(0);
         let mut sig_plus = want_sig.to_vec();
         sig_plus.push(0);
-        assert!(SignetId::try_from(&want_pk[..SIGNET_ID_LEN - 1]).is_err());
-        assert!(SignetId::try_from(pk_plus.as_slice()).is_err());
-        assert!(Imprint::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
-        assert!(Imprint::try_from(sig_plus.as_slice()).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(&want_pk[..SIGNET_ID_LEN - 1]).is_err());
+        assert!(<&[u8; SIGNET_ID_LEN]>::try_from(pk_plus.as_slice()).is_err());
+        assert!(<&[u8; IMPRINT_LEN]>::try_from(&want_sig[..IMPRINT_LEN - 1]).is_err());
+        assert!(<&[u8; IMPRINT_LEN]>::try_from(sig_plus.as_slice()).is_err());
         neg_checked += 4;
     }
     assert_eq!(neg_checked, 87);
@@ -409,6 +409,18 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
         std::fs::copy(&salt, &bad_perm).unwrap();
         std::fs::set_permissions(&bad_perm, std::fs::Permissions::from_mode(0o644)).unwrap();
         assert!(Randomness::initialize(&bad_perm).is_err(), "initialize must reject 0644 permissions");
+
+        // Reject extra hard links (st_nlink > 1) on Unix.
+        let hard_src = dir.join("hard_src.salt");
+        std::fs::copy(&salt, &hard_src).unwrap();
+        std::fs::set_permissions(&hard_src, std::fs::Permissions::from_mode(0o600)).unwrap();
+        let hard_alias = dir.join("hard_alias.salt");
+        std::fs::hard_link(&hard_src, &hard_alias).unwrap();
+        assert_eq!(
+            Randomness::initialize(&hard_src).unwrap_err().kind(),
+            std::io::ErrorKind::PermissionDenied,
+            "initialize must reject hard-linked state files"
+        );
     }
     #[cfg(windows)]
     {
@@ -461,6 +473,37 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     convenience::hash_xof(blake3_servil_core::Mode::Keyed(&updated_keygen_key), &in64_next).fill(&mut want_xof64_next);
     assert_eq!(det.draw_for_keygen_64_with_os([0x44u8; 32], [0x55u8; 32]), want_xof64_next[32..96]);
 
+    // Randomness::mix_entropy must deterministically and message-dependently advance both keys.
+    let mix_a = Randomness::from_keys_at([0x71u8; 32], [0x82u8; 32], 3);
+    let mix_a_dup = Randomness::from_keys_at([0x71u8; 32], [0x82u8; 32], 3);
+    let mix_b = Randomness::from_keys_at([0x71u8; 32], [0x82u8; 32], 3);
+    mix_a.mix_entropy(&[0x99u8; 32]);
+    mix_a_dup.mix_entropy(&[0x99u8; 32]);
+    mix_b.mix_entropy(&[0x98u8; 32]);
+    assert_eq!(mix_a.run_key_snapshot(), mix_a_dup.run_key_snapshot());
+    assert_eq!(mix_a.keygen_key_snapshot(), mix_a_dup.keygen_key_snapshot());
+    assert_ne!(mix_a.run_key_snapshot(), mix_b.run_key_snapshot(), "different extra input must diverge run_key at same counter");
+    assert_ne!(mix_a.keygen_key_snapshot(), mix_b.keygen_key_snapshot(), "different extra input must diverge keygen_key at same counter");
+
+    // Verify both Signet::imprint and Signet::imprint_with mix D_msg into keygen_key (and failed stream does not).
+    let host = Signet::from_seed(&test_seed(11));
+    let id = host.id();
+    let kg0 = rng.keygen_key_snapshot();
+    let _ = host.imprint(&rng, b"mix-slice");
+    let kg1 = rng.keygen_key_snapshot();
+    assert_ne!(kg0, kg1, "Signet::imprint must mix D_msg into keygen_key");
+    let _ = host
+        .imprint_with(&rng, |s| {
+            s.update(b"mix-stream");
+            Ok::<(), ()>(())
+        })
+        .unwrap();
+    let kg2 = rng.keygen_key_snapshot();
+    assert_ne!(kg1, kg2, "Signet::imprint_with must mix D_msg into keygen_key");
+    let err_stream = host.imprint_with(&rng, |_| Err::<(), &'static str>("io-fail"));
+    assert_eq!(err_stream, Err(ImprintError::Producer("io-fail")));
+    assert_eq!(rng.keygen_key_snapshot(), kg2, "failed imprint_with must not mix into keygen_key");
+
     // Short-message hash_message_slice boundary parity across 0..=65 B (catches <=64 B fast-path drift).
     let hk = [0x5Au8; 32];
     for len in 0..=65usize {
@@ -471,8 +514,6 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     }
 
     // CompactSignet::from_seed_and_root derives P from seed directly and supports redacted Debug.
-    let host = Signet::from_seed(&test_seed(11));
-    let id = host.id();
     let ok_compact = CompactSignet::from_seed_and_root(&test_seed(11), id.root());
     assert_eq!(ok_compact.id(), id);
     assert_eq!(ok_compact.id().root(), &id.as_bytes()[32..48]);
@@ -481,33 +522,91 @@ fn randomness_ratchet_and_sink_overflow_reject_fail_closed() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+fn panic_msg(payload: &Box<dyn std::any::Any + Send>) -> String {
+    if let Some(s) = payload.downcast_ref::<&str>() {
+        (*s).to_owned()
+    } else if let Some(s) = payload.downcast_ref::<String>() {
+        s.clone()
+    } else {
+        String::new()
+    }
+}
+
 #[test]
-#[should_panic(expected = "C1 root mismatch")]
-fn compact_from_seed_and_bad_root_fails_closed_on_sign() {
+fn fail_stop_wipes_caller_out_buffer_on_verify_core_and_cache_mismatch() {
     let seed = test_seed(13);
-    let host = Signet::from_seed(&seed);
-    let mut bad_root = *host.id().root();
+    let mut cache = vec![[0u8; N]; TOP_CACHE_SLOTS];
+    let compact = CompactSignet::from_seed_with_cache_writer(&seed, |slot, node| cache[slot] = *node);
+    let id = compact.id();
+    let opt = test_opt_rand(77);
+
+    // 1. Pre-release verify_core mismatch must panic with exact diagnostic and wipe `out`.
+    let mut out = [0xAAu8; IMPRINT_LEN];
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::finalize_signed_imprint(&id, &[0u8; 32], &mut out, |buf| buf.fill(0xCC));
+    }))
+    .unwrap_err();
+    assert_eq!(panic_msg(&err), "BLINCS pre-release self-verify failed");
+    assert_eq!(out, [0u8; IMPRINT_LEN]);
+
+    // 2. C1 (slot 1 root mismatch) must panic with C1 diagnostic and wipe `out`.
+    let mut bad_root = *id.root();
     bad_root[0] ^= 0xFF;
     let bad_compact = CompactSignet::from_seed_and_root(&seed, &bad_root);
-    let mut out = [0u8; IMPRINT_LEN];
-    let real_root = *host.id().root();
-    bad_compact.imprint_into(&[0x42u8; 32], b"msg", |slot| if slot == 1 { real_root } else { [0u8; N] }, &mut out);
+    let mut out_c1 = [0xBBu8; IMPRINT_LEN];
+    let err_c1 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        bad_compact.imprint_into(&opt, b"msg", |slot| cache[slot], &mut out_c1);
+    }))
+    .unwrap_err();
+    assert_eq!(panic_msg(&err_c1), "CompactSignet L2 cache C1 root mismatch");
+    assert_eq!(out_c1, [0u8; IMPRINT_LEN]);
+
+    // 3. C2 (corrupted h=7 subtree root) must panic with C2 diagnostic and wipe `out`.
+    let mut cache_c2 = cache.clone();
+    for slot in cache_c2.iter_mut().take(256).skip(128) {
+        slot[0] ^= 0xFF;
+    }
+    let mut out_c2 = [0xDDu8; IMPRINT_LEN];
+    let err_c2 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compact.imprint_into(&opt, b"msg", |slot| cache_c2[slot], &mut out_c2);
+    }))
+    .unwrap_err();
+    assert_eq!(panic_msg(&err_c2), "CompactSignet L2 cache C2 subtree mismatch at h=7");
+    assert_eq!(out_c2, [0u8; IMPRINT_LEN]);
+
+    // 4. C3 (corrupted upper sibling at h=10, leaving slot 1 and h=7 intact) must panic with C3 diagnostic and wipe `out`.
+    let mut cache_c3 = cache;
+    for slot in cache_c3.iter_mut().take(32).skip(16) {
+        slot[0] ^= 0xFF;
+    }
+    let mut out_c3 = [0xEEu8; IMPRINT_LEN];
+    let err_c3 = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        compact.imprint_into(&opt, b"msg", |slot| cache_c3[slot], &mut out_c3);
+    }))
+    .unwrap_err();
+    assert_eq!(panic_msg(&err_c3), "CompactSignet L2 cache C3 path integrity mismatch");
+    assert_eq!(out_c3, [0u8; IMPRINT_LEN]);
 }
 
 #[cfg(feature = "glitch-hardening")]
 #[test]
-#[should_panic(expected = "two signing passes disagreed")]
-fn glitch_hardening_catches_single_pass_fault() {
+fn glitch_hardening_catches_single_pass_fault_and_wipes_out() {
     use core::sync::atomic::{AtomicUsize, Ordering};
     let host = Signet::from_seed(&test_seed(12));
-    let mut out = [0u8; IMPRINT_LEN];
+    let mut out = [0xEEu8; IMPRINT_LEN];
     let pass = AtomicUsize::new(0);
-    crate::finalize_signed_imprint(&host.id(), &[0u8; 32], &mut out, |buf| {
-        buf.fill(0xAA);
-        if pass.fetch_add(1, Ordering::Relaxed) == 1 {
-            buf[IMPRINT_LEN - 1] ^= 0x01;
-        }
-    });
+    let err = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        crate::finalize_signed_imprint(&host.id(), &[0u8; 32], &mut out, |buf| {
+            buf.fill(0xAA);
+            if pass.fetch_add(1, Ordering::Relaxed) == 1 {
+                buf[IMPRINT_LEN - 1] ^= 0x01;
+            }
+        });
+    }))
+    .unwrap_err();
+    assert_eq!(pass.load(Ordering::Relaxed), 2, "must execute exactly two passes");
+    assert_eq!(panic_msg(&err), "BLINCS glitch-hardening: two signing passes disagreed");
+    assert_eq!(out, [0u8; IMPRINT_LEN], "glitch-hardening mismatch must wipe `out` before panicking");
 }
 
 #[cfg(feature = "glitch-hardening")]
