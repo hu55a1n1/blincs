@@ -1,6 +1,4 @@
 use crate::coding::{parse_selector, wots_mt_unrank};
-use crate::engine::{Dispatch, HashEngine};
-use crate::one_time::{verify_wots_layer, verify_wots_layer_low_stack};
 use crate::params::{
     IMPRINT_LEN, N, SEED_LEN, SIGNET_ID_LEN, TOP_CACHE_LEN, WIRE_FORS_OFF, WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF, WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF,
     WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_VERIFY_SUM, t_fors_leaf, t_fors_node, t_fors_prf, t_fors_quad, t_h_msg_fin, t_ht_node, t_k_msg,
@@ -111,10 +109,13 @@ fn fast_wots_mt_unrank_matches_naive_and_kat_and_antichain() {
         2, 1, 0, 3, 0, 0, 1, 2, 0, 3, 2, 2, 1, 0,
     ];
     assert_eq!(wots_mt_unrank(&kat_dig), kat_want);
+    assert_eq!(blincs_verify::__internal::wots_mt_unrank(&kat_dig), kat_want);
 
     let edges: [[u8; 16]; 4] = [[0u8; 16], [0xFFu8; 16], kat_dig, [0x01, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0x80]];
     for d in edges {
-        assert_eq!(wots_mt_unrank(&d), naive_wots_mt_unrank(&d));
+        let naive = naive_wots_mt_unrank(&d);
+        assert_eq!(wots_mt_unrank(&d), naive);
+        assert_eq!(blincs_verify::__internal::wots_mt_unrank(&d), naive);
     }
 
     let mut prev: Option<([u8; 16], [u8; 64])> = None;
@@ -125,7 +126,9 @@ fn fast_wots_mt_unrank_matches_naive_and_kat_and_antichain() {
             *b = u8::try_from((v >> 16) & 0xFF).unwrap();
         }
         let fast = wots_mt_unrank(&d);
+        let table_free = blincs_verify::__internal::wots_mt_unrank(&d);
         assert_eq!(fast, naive_wots_mt_unrank(&d));
+        assert_eq!(table_free, fast);
         let sum: u16 = fast.iter().map(|&x| u16::from(x)).sum();
         assert_eq!(sum, WOTS_VERIFY_SUM);
         let mut hist = [0usize; 5];
@@ -244,20 +247,6 @@ fn canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives() {
         neg_checked += 4;
     }
     assert_eq!(neg_checked, 87);
-}
-
-#[test]
-fn arm_low_stack_wots_matches_host_pingpong() {
-    crate::params::ensure_init();
-    let pub_eng = HashEngine::new([0x33u8; 32], Dispatch::OnCore);
-    let digest = [0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF];
-    let mut wire = [0u8; 1024];
-    for (i, b) in wire.iter_mut().enumerate() {
-        *b = u8::try_from((i * 29 + 7) & 0xFF).unwrap();
-    }
-    let wide = verify_wots_layer(&pub_eng, 1, 42, 77, &digest, &wire);
-    let low = verify_wots_layer_low_stack(&pub_eng, 1, 42, 77, &digest, &wire);
-    assert_eq!(wide, low);
 }
 
 #[test]
@@ -500,7 +489,8 @@ fn wots_mt_unrank_active_matches_wots_mt_unrank_exhaustive() {
                 w.copy_from_slice(&st.to_le_bytes());
             }
         }
-        let v = wots_mt_unrank(&dig);
+        let v = blincs_verify::__internal::wots_mt_unrank(&dig);
+        assert_eq!(wots_mt_unrank(&dig), v);
         let active = crate::coding::wots_mt_unrank_active(&dig);
         let mut expected = [0u8; 41];
         let mut pos = 0usize;

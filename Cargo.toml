@@ -48,9 +48,7 @@ glitch-hardening = []
 
 [dependencies]
 blake3-servil-core = { version = "=0.20.0", default-features = false }
-
-[dev-dependencies]
-blincs-verify = { path = "crates/blincs-verify" }
+blincs-verify = { version = "=0.1.0", path = "crates/blincs-verify" }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]

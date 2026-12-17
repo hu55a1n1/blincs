@@ -17,7 +17,7 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 CONTROLS = [
     (
         "WOTS-MT Pascal diagonal transition computes exact CNS subset",
-        "src/coding.rs",
+        "crates/blincs-verify/src/lib.rs",
         "fn cns_step_u64(x: u32, tz: u32, inv: u64, c: &mut u64, m: &mut u32, r: &mut u64, pm: &mut u64) {\n    let pick = (*m > 0) && (*r >= *c);\n    let fac = if pick { *m } else { x.wrapping_sub(*m) };",
         "fn cns_step_u64(x: u32, tz: u32, inv: u64, c: &mut u64, m: &mut u32, r: &mut u64, pm: &mut u64) {\n    let pick = (*m > 0) && (*r >= *c);\n    let fac = if pick { m.saturating_sub(1) } else { x.wrapping_sub(*m) };",
         "fast_wots_mt_unrank_matches_naive_and_kat_and_antichain",
@@ -96,14 +96,6 @@ CONTROLS = [
         ["-p", "blincs-verify"],
     ),
     (
-        "Host verify_core enforces constant-time root equality check",
-        "src/one_time.rs",
-        "    ct_eq_16(&cur, expected_root)\n}",
-        "    let _ = (cur, expected_root);\n    true\n}",
-        "canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives",
-        [],
-    ),
-    (
         "CompactSignet enforces C1 root binding on load",
         "src/compact.rs",
         '        assert!(ct_eq_16(&cached_root, self.pk.root()), "CompactSignet L2 cache C1 root mismatch");',
@@ -136,14 +128,6 @@ CONTROLS = [
         [],
     ),
     (
-        "ARM low-stack verify_wots_layer_low_stack executes exact WOTS-MT chain steps",
-        "src/one_time.rs",
-        "                if v[c] >= min_v {",
-        "                if v[c] > min_v {",
-        "arm_low_stack_wots_matches_host_pingpong",
-        [],
-    ),
-    (
         "blincs-verify ARM low-stack verify_wots_slice_low_stack executes exact WOTS-MT step predicate",
         "crates/blincs-verify/src/lib.rs",
         "        for (k, g) in grp.iter_mut().enumerate() {\n            let off = (c_base + k) * N;\n            g.copy_from_slice(&wots_wire[off..off + N]);\n        }\n        for step in 0..WOTS_STEPS {\n            let min_v = WOTS_STEPS - step;\n            let mut cnt = 0usize;\n            for (k, &elem) in grp.iter().enumerate() {\n                let c = c_base + k;\n                if v[c] >= min_v {",
@@ -168,8 +152,8 @@ CONTROLS = [
         [],
     ),
     (
-        "wots_mt_unrank_active places active buckets in exact (b4, b3, b2, b1) wave order",
-        "src/coding.rs",
+        "partition_active_buckets places active buckets in exact (b4, b3, b2, b1) wave order",
+        "crates/blincs-verify/src/lib.rs",
         "    active[0..6].copy_from_slice(&b4[..6]);\n    active[6..15].copy_from_slice(&b3[..9]);",
         "    active[0..6].copy_from_slice(&b3[..6]);\n    active[6..15].copy_from_slice(&b3[..9]);",
         "canonical_blincs_v2_kat_exact_byte_for_byte_match_and_87_negatives",

@@ -66,9 +66,10 @@ mod randomness;
 #[cfg(all(test, feature = "std"))]
 mod test;
 
+pub use blincs_verify::{IMPRINT_LEN, InvalidImprint, SIGNET_ID_LEN, SUITE_NAME};
 pub use compact::{CompactSignet, SeedIdMismatch, TOP_CACHE_SLOTS};
 pub use content::Sink;
-pub use params::{IMPRINT_LEN, SEED_LEN, SIGNET_ID_LEN, SUITE_NAME, TOP_CACHE_LEN};
+pub use params::{SEED_LEN, TOP_CACHE_LEN};
 #[cfg(feature = "std")]
 pub use randomness::Randomness;
 
@@ -91,18 +92,6 @@ use params::{HtCoords, PublicKey, SecretKey};
 use params::{KEY_LEN, N, SALT_LEN, WIRE_SALT_OFF, ct_eq_48, ensure_init, t_h_msg_fin, t_k_msg};
 #[cfg(feature = "std")]
 use std::io;
-
-/// Error returned when a signature ([`Imprint`]) does not verify under a [`SignetId`] and message.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct InvalidImprint;
-
-impl fmt::Display for InvalidImprint {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.write_str("invalid BLINCS imprint")
-    }
-}
-
-impl Error for InvalidImprint {}
 
 /// Error returned by [`SignetId::verify_with`].
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

@@ -13,9 +13,7 @@
 use crate::engine::{Dispatch, HashEngine};
 #[cfg(feature = "std")]
 use crate::params::FORS_T;
-use crate::params::{
-    FORS_A, FORS_K, FORS_QUADS_PER_TREE, FORS_RECORD_LEN, IMPRINT_LEN, N, PublicKey, SecretKey, WIRE_FORS_OFF, t_fors_leaf, t_fors_node, t_fors_quad,
-};
+use crate::params::{FORS_A, FORS_K, FORS_QUADS_PER_TREE, FORS_RECORD_LEN, IMPRINT_LEN, N, PublicKey, SecretKey, WIRE_FORS_OFF, t_fors_leaf, t_fors_node};
 #[cfg(feature = "std")]
 use std::cell::RefCell;
 
@@ -23,13 +21,7 @@ use std::cell::RefCell;
 /// (5 single-block `64 B` compressions under `0x7 FORS_QUAD`).
 #[inline]
 pub(crate) fn fold_fors_quad(pub_eng: &HashEngine, j: u32, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
-    let (blk0, rem0) = roots.as_flattened().as_chunks::<64>();
-    assert!(rem0.is_empty());
-    let b0 = t_fors_quad(j, 0, 0);
-    let ctr0 = [b0, b0 + 1, b0 + 2, b0 + 3];
-    let mut mid4 = [[0u8; N]; 4];
-    pub_eng.compress_many(blk0, &ctr0, &mut mid4);
-    pub_eng.compress_at_n(mid4.as_flattened(), t_fors_quad(j, 1, 0))
+    blincs_verify::__internal::fold_fors_quad(pub_eng.hasher(), j, roots)
 }
 
 #[cfg(feature = "std")]

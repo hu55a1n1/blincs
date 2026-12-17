@@ -88,13 +88,24 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     if spec_ctx_map is not None and rust_ctx_map != spec_ctx_map:
         errors.append(f"src/params.rs CTX_* map != SPEC.md table (rust={sorted(rust_ctx_map.items())}, spec={sorted(spec_ctx_map.items())})")
 
-    # 2. Exact 1-to-1 DOM_* equality between src/params.rs and SPEC.md (all 12 domains 0x1..=0xC).
-    doms = re.findall(r"const\s+DOM_([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9A-Fa-f]+|\d+);", params_src)
-    dom_names = {n for n, _ in doms}
-    if dom_names != ALL_DOMS:
-        errors.append(f"DOM_* constants {sorted(dom_names)} != expected {sorted(ALL_DOMS)}")
+    # 2. Single-owner DOM_* split:
+    #    - `crates/blincs-verify/src/lib.rs` defines the exact 8 public (`P`) domains.
+    #    - `src/params.rs` defines the exact 4 secret (`S`) domains (and re-exports the 8 public ones).
+    #    Their disjoint union must match `SPEC.md`'s 12 domains (`0x1..=0xC`) 1-to-1.
+    sec_doms = re.findall(r"const\s+DOM_([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9A-Fa-f]+|\d+);", params_src)
+    sec_names = {n for n, _ in sec_doms}
+    if sec_names != SECRET_DOMS:
+        errors.append(f"src/params.rs secret DOM_* {sorted(sec_names)} != expected {sorted(SECRET_DOMS)}")
+
+    pub_doms = []
+    if verify_src is not None:
+        pub_doms = re.findall(r"const\s+DOM_([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9A-Fa-f]+|\d+);", verify_src)
+        pub_names = {n for n, _ in pub_doms}
+        if pub_names != PUB_DOMS:
+            errors.append(f"blincs-verify public DOM_* {sorted(pub_names)} != expected {sorted(PUB_DOMS)}")
+
     rust_dom_map = {}
-    for name, raw_tag in doms:
+    for name, raw_tag in sec_doms + pub_doms:
         tag = int(raw_tag, 0)
         if not (1 <= tag <= 0xC):
             errors.append(f"DOM_{name} tag 0x{tag:x} outside 0x1..=0xC")
@@ -105,17 +116,7 @@ def check_static(params_src, spec_text, shipped_sources, verify_src=None):
     spec_dom_map, spec_dom_errs = parse_spec_domains(spec_text)
     errors.extend(spec_dom_errs)
     if spec_dom_map is not None and rust_dom_map != spec_dom_map:
-        errors.append(f"src/params.rs DOM_* table != SPEC.md table (rust={rust_dom_map}, spec={spec_dom_map})")
-
-    # 3. Verify standalone #![no_std] blincs-verify defines exact non-secret DOM_* set (8 domains).
-    if verify_src is not None and spec_dom_map is not None:
-        v_doms = {
-            int(t, 0): (n, dom_role(n))
-            for n, t in re.findall(r"const\s+DOM_([A-Z0-9_]+)\s*:\s*u64\s*=\s*(0x[0-9A-Fa-f]+|\d+);", verify_src)
-        }
-        want_v = {t: v for t, v in spec_dom_map.items() if v[1] != "S"}
-        if v_doms != want_v:
-            errors.append(f"blincs-verify DOM_* {v_doms} != expected {want_v}")
+        errors.append(f"Rust DOM_* table != SPEC.md table (rust={rust_dom_map}, spec={spec_dom_map})")
 
     # 4. Structural key-role boundary: SecretKey never exports raw key/HashEngine, and secret
     # DOM_* tags appear ONLY inside src/params.rs.

@@ -36,6 +36,11 @@ impl HashEngine {
         Self { hasher }
     }
 
+    #[inline]
+    pub(crate) fn hasher(&self) -> &TreeHasher {
+        &self.hasher
+    }
+
     /// Compress one single-block (`<= 64 B`) input at exact counter `t` (`flags = 0x1B`).
     #[inline]
     pub(crate) fn compress_at(&self, input: &[u8], counter: u64) -> [u8; 32] {
@@ -81,31 +86,10 @@ impl HashEngine {
 
     /// Walk one binary Merkle authentication path of `auth_path.len()` levels starting at `leaf`
     /// and `leaf_index`, advancing the per-level counter by `level_stride` from `base_counter`.
+    #[cfg(feature = "std")]
     #[inline]
     pub(crate) fn compress_merkle_path(&self, leaf: &[u8; N], auth_path: &[[u8; N]], leaf_index: u32, base_counter: u64, level_stride: u64) -> [u8; N] {
         self.hasher.compress_merkle_path_trunc16(leaf, auth_path, leaf_index, base_counter, level_stride)
-    }
-
-    /// Walk `out.len()` parallel binary Merkle paths of uniform `height` stored at fixed
-    /// `record_stride` slots in `records` using this engine's configured SIMD backend.
-    ///
-    /// Keeping Verify strictly `OnCore` (`NEON` on Apple M4/M6) avoids the `-740 MHz` core
-    /// downclock and pipeline-drain penalty measured when entering streaming `SME2` inside short
-    /// interleaved verify calls (`11.22 us` @ 4048 MHz vs `~8.7 us` @ 4787 MHz on Apple M6).
-    #[allow(clippy::too_many_arguments)]
-    #[inline]
-    pub(crate) fn compress_merkle_paths(
-        &self,
-        records: &[[u8; N]],
-        record_stride: usize,
-        height: usize,
-        indices: &[u32],
-        leaf_counters: Option<&[u64]>,
-        node_base_counters: &[u64],
-        level_stride: u64,
-        out: &mut [[u8; N]],
-    ) {
-        self.hasher.compress_merkle_paths_trunc16(records, record_stride, height, indices, leaf_counters, node_base_counters, level_stride, out);
     }
 
     /// Compress `inputs.len()` 32-byte inputs at consecutive 64-bit counters `start..start+inputs.len()`

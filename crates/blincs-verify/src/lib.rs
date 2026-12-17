@@ -392,9 +392,7 @@ fn wots_mt_unrank_masks(digest16: &[u8; N]) -> (u64, u64, u64, u64) {
 
 #[cfg(not(target_arch = "arm"))]
 #[inline]
-fn wots_mt_unrank_active(digest16: &[u8; N]) -> [u8; 41] {
-    let (pm0, pm1, pm2, pm3) = wots_mt_unrank_masks(digest16);
-    let mut a1 = [0u8; 42];
+fn partition_active_buckets(a1: &[u8], pm1: u64, pm2: u64, pm3: u64) -> [u8; 41] {
     let mut a2 = [0u8; 28];
     let mut a3 = [0u8; 16];
     let mut b1 = [0u8; 15];
@@ -402,12 +400,6 @@ fn wots_mt_unrank_active(digest16: &[u8; N]) -> [u8; 41] {
     let mut b3 = [0u8; 10];
     let mut b4 = [0u8; 7];
 
-    let mut n1 = 0usize;
-    for i in 0..64usize {
-        let keep = usize::from(((pm0 >> i) & 1) == 0);
-        a1[n1] = u8::try_from(i).expect("i < 64");
-        n1 += keep;
-    }
     let (mut p1, mut n2) = (0usize, 0usize);
     for (i, &ch) in a1.iter().enumerate().take(41) {
         let bit = usize::from(((pm1 >> i) & 1) != 0);
@@ -432,13 +424,28 @@ fn wots_mt_unrank_active(digest16: &[u8; N]) -> [u8; 41] {
         b4[p4] = ch;
         p4 += 1 - bit;
     }
-    assert!(n1 == 41 && p1 == 14 && p2 == 12 && p3 == 9 && p4 == 6);
+    assert!(p1 == 14 && p2 == 12 && p3 == 9 && p4 == 6);
     let mut active = [0u8; 41];
     active[0..6].copy_from_slice(&b4[..6]);
     active[6..15].copy_from_slice(&b3[..9]);
     active[15..27].copy_from_slice(&b2[..12]);
     active[27..41].copy_from_slice(&b1[..14]);
     active
+}
+
+#[cfg(not(target_arch = "arm"))]
+#[inline]
+fn wots_mt_unrank_active(digest16: &[u8; N]) -> [u8; 41] {
+    let (pm0, pm1, pm2, pm3) = wots_mt_unrank_masks(digest16);
+    let mut a1 = [0u8; 42];
+    let mut n1 = 0usize;
+    for i in 0..64usize {
+        let keep = usize::from(((pm0 >> i) & 1) == 0);
+        a1[n1] = u8::try_from(i).expect("i < 64");
+        n1 += keep;
+    }
+    assert!(n1 == 41);
+    partition_active_buckets(&a1, pm1, pm2, pm3)
 }
 
 #[inline]
@@ -599,7 +606,25 @@ fn stream_ht_path<E>(
     Ok(cur)
 }
 
+#[inline]
 fn verify_slice_from_x(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN]) -> bool {
+    #[cfg(not(target_arch = "arm"))]
+    {
+        verify_slice_from_x_with(pub_th, expected_root, x, sig, wots_mt_unrank_active)
+    }
+    #[cfg(target_arch = "arm")]
+    {
+        verify_slice_from_x_with(pub_th, expected_root, x, sig, |_| [0u8; 41])
+    }
+}
+
+#[inline(always)]
+fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN], unrank_active: F) -> bool
+where
+    F: Fn(&[u8; N]) -> [u8; 41],
+{
+    #[cfg(target_arch = "arm")]
+    let _ = &unrank_active;
     let (fors_idx, j) = parse_selector(x);
     let (trees, leaves) = ht_coords(j);
     let (sig_chunks, sig_rem) = sig.as_chunks::<N>();
@@ -634,7 +659,7 @@ fn verify_slice_from_x(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32
     for (l, &(wots_off, auth_off, height)) in layer_meta.iter().enumerate() {
         let l_u8 = u8::try_from(l).expect("l < 3");
         #[cfg(not(target_arch = "arm"))]
-        let node = verify_wots_slice_with(&mut wots_sc, pub_th, l_u8, trees[l], leaves[l], &cur, &sig[wots_off..wots_off + WOTS_LAYER_LEN]);
+        let node = verify_wots_slice_with(&mut wots_sc, pub_th, l_u8, trees[l], leaves[l], &cur, &sig[wots_off..wots_off + WOTS_LAYER_LEN], &unrank_active);
         #[cfg(target_arch = "arm")]
         let node = verify_wots_slice_low_stack(pub_th, l_u8, trees[l], leaves[l], &cur, &sig[wots_off..wots_off + WOTS_LAYER_LEN]);
         let auth_chunk = auth_off / N;
@@ -681,16 +706,28 @@ impl WotsVerifyScratch {
 #[inline]
 fn verify_wots_slice(pub_th: &TreeHasher, layer: u8, tree: u32, leaf: u16, digest: &[u8; N], wots_wire: &[u8]) -> [u8; N] {
     let mut sc = WotsVerifyScratch::new();
-    verify_wots_slice_with(&mut sc, pub_th, layer, tree, leaf, digest, wots_wire)
+    verify_wots_slice_with(&mut sc, pub_th, layer, tree, leaf, digest, wots_wire, &wots_mt_unrank_active)
 }
 
 #[cfg(not(target_arch = "arm"))]
 #[allow(clippy::too_many_arguments)]
-#[inline]
-fn verify_wots_slice_with(sc: &mut WotsVerifyScratch, pub_th: &TreeHasher, layer: u8, tree: u32, leaf: u16, digest: &[u8; N], wots_wire: &[u8]) -> [u8; N] {
+#[inline(always)]
+fn verify_wots_slice_with<F>(
+    sc: &mut WotsVerifyScratch,
+    pub_th: &TreeHasher,
+    layer: u8,
+    tree: u32,
+    leaf: u16,
+    digest: &[u8; N],
+    wots_wire: &[u8],
+    unrank_active: &F,
+) -> [u8; N]
+where
+    F: Fn(&[u8; N]) -> [u8; 41],
+{
     let (wots_chunks, rem) = wots_wire.as_chunks::<N>();
     assert!(rem.is_empty() && wots_chunks.len() == WOTS_LEN);
-    let w_dst = wots_mt_unrank_active(digest);
+    let w_dst = unrank_active(digest);
 
     sc.endpoints.copy_from_slice(wots_chunks);
 
@@ -935,6 +972,108 @@ impl TryFrom<&[u8]> for SignetId {
 impl fmt::Debug for SignetId {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_tuple("SignetId").field(&self.bytes).finish()
+    }
+}
+
+/// Semver-exempt internal sharing seam consumed exclusively by the exact-version-pinned
+/// `blincs` crate so public-domain constants, table-free WOTS-MT unranking, and single-signature
+/// verification have exactly one Rust owner while `blincs-verify` remains 100% standalone,
+/// `#![no_std]`, `#![forbid(unsafe_code)]`, and `0 B` lookup-table ROM.
+#[doc(hidden)]
+pub mod __internal {
+    use super::*;
+
+    pub const N: usize = super::N;
+    pub const KEY_LEN: usize = super::KEY_LEN;
+    pub const SALT_LEN: usize = super::SALT_LEN;
+    pub const HT_LAYERS: usize = super::HT_LAYERS;
+    pub const H_L0: usize = super::H_L0;
+    pub const H_L1: usize = super::H_L1;
+    pub const H_L2: usize = super::H_L2;
+    pub const HYPER_MASK: u32 = super::HYPER_MASK;
+    pub const WOTS_STEPS: u8 = super::WOTS_STEPS;
+    pub const WOTS_LEN: usize = super::WOTS_LEN;
+    pub const WOTS_LAYER_LEN: usize = super::WOTS_LAYER_LEN;
+    pub const FORS_K: usize = super::FORS_K;
+    pub const FORS_A: usize = super::FORS_A;
+    pub const FORS_RECORD_LEN: usize = super::FORS_RECORD_LEN;
+    pub const WIRE_SALT_OFF: usize = super::WIRE_SALT_OFF;
+    pub const WIRE_FORS_OFF: usize = super::WIRE_FORS_OFF;
+    pub const WIRE_L0_WOTS_OFF: usize = super::WIRE_L0_WOTS_OFF;
+    pub const WIRE_L0_AUTH_OFF: usize = super::WIRE_L0_AUTH_OFF;
+    pub const WIRE_L1_WOTS_OFF: usize = super::WIRE_L1_WOTS_OFF;
+    pub const WIRE_L1_AUTH_OFF: usize = super::WIRE_L1_AUTH_OFF;
+    pub const WIRE_L2_WOTS_OFF: usize = super::WIRE_L2_WOTS_OFF;
+    pub const WIRE_L2_AUTH_OFF: usize = super::WIRE_L2_AUTH_OFF;
+
+    #[inline]
+    pub const fn t_k_msg() -> u64 {
+        super::t_k_msg()
+    }
+    #[inline]
+    pub const fn t_h_msg_fin() -> u64 {
+        super::t_h_msg_fin()
+    }
+    #[inline]
+    pub const fn t_fors_leaf(j: u32, tree: u8, leaf: u16) -> u64 {
+        super::t_fors_leaf(j, tree, leaf)
+    }
+    #[inline]
+    pub const fn t_fors_node(j: u32, tree: u8, h: u8, u: u16) -> u64 {
+        super::t_fors_node(j, tree, h, u)
+    }
+    #[inline]
+    pub const fn t_fors_quad(j: u32, lvl: u8, q: u8) -> u64 {
+        super::t_fors_quad(j, lvl, q)
+    }
+    #[inline]
+    pub const fn t_wots_chain(layer: u8, tree: u32, leaf: u16, c: u8, step: u8) -> u64 {
+        super::t_wots_chain(layer, tree, leaf, c, step)
+    }
+    #[inline]
+    pub const fn t_wots_quad(layer: u8, tree: u32, leaf: u16, lvl: u8, q: u8) -> u64 {
+        super::t_wots_quad(layer, tree, leaf, lvl, q)
+    }
+    #[inline]
+    pub const fn t_ht_node(layer: u8, tree: u32, h: u8, u: u16) -> u64 {
+        super::t_ht_node(layer, tree, h, u)
+    }
+    #[inline]
+    pub fn parse_selector(x: &[u8; 32]) -> ([u16; FORS_K], u32) {
+        super::parse_selector(x)
+    }
+    #[inline]
+    pub fn ct_eq_16(a: &[u8; N], b: &[u8; N]) -> bool {
+        super::ct_eq_16(a, b)
+    }
+    #[inline]
+    pub fn ct_eq_48(a: &[u8; SIGNET_ID_LEN], b: &[u8; SIGNET_ID_LEN]) -> bool {
+        super::ct_eq_48(a, b)
+    }
+    #[inline]
+    pub fn fold_fors_quad(pub_th: &TreeHasher, j: u32, roots: &[[u8; N]; FORS_K]) -> [u8; N] {
+        super::fold_fors_quad(pub_th, j, roots)
+    }
+    #[inline]
+    pub fn wots_mt_unrank(digest16: &[u8; N]) -> [u8; WOTS_LEN] {
+        super::wots_mt_unrank(digest16)
+    }
+    #[cfg(not(target_arch = "arm"))]
+    #[inline]
+    pub fn wots_mt_unrank_active(digest16: &[u8; N]) -> [u8; 41] {
+        super::wots_mt_unrank_active(digest16)
+    }
+    #[cfg(not(target_arch = "arm"))]
+    #[inline]
+    pub fn partition_active_buckets(a1: &[u8], pm1: u64, pm2: u64, pm3: u64) -> [u8; 41] {
+        super::partition_active_buckets(a1, pm1, pm2, pm3)
+    }
+    #[inline(always)]
+    pub fn verify_slice_from_x_with<F>(pub_th: &TreeHasher, expected_root: &[u8; N], x: &[u8; 32], sig: &[u8; IMPRINT_LEN], unrank_active: F) -> bool
+    where
+        F: Fn(&[u8; N]) -> [u8; 41],
+    {
+        super::verify_slice_from_x_with(pub_th, expected_root, x, sig, unrank_active)
     }
 }
 

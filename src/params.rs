@@ -3,34 +3,24 @@ use blake3_servil_core::{Hash, initialize};
 #[cfg(feature = "std")]
 use blake3_servil_core::{Mode, convenience};
 
-/// Normative suite identifier for BLINCS (`SLINCS-128[BLAKE3]`,
-/// rev `2026-12-10-r2`: `q = 10^9`, `U = 10^{15}` -> `133.05 b` FORS occupancy, `64 B`
-/// indivisible keypair seed `sk_seed || P`, `48 B` verifying key `P || root`, `6,656 B`
-/// single-pass streaming signature, `d = 3 [8, 8, 14]`, `H = 30`, table-free `WOTS-MT`
-/// `w = 5, L = 64, S = 89` with zero grinding, `FORS 16 x 2^{11}`, `32 B` folded Dual PRF,
-/// hardcoded 4-ary `QuadFold`, and 12 disjoint 58-bit standard-BLAKE3 counter tweaks).
-pub const SUITE_NAME: &str = "SLINCS-128[BLAKE3]";
+// Re-export the single-owner public protocol constants, 8 public counter-tweak domains, and
+// constant-time helpers from standalone `blincs-verify`.
+pub(crate) use blincs_verify::__internal::{
+    FORS_A, FORS_K, FORS_RECORD_LEN, H_L0, H_L1, H_L2, HT_LAYERS, HYPER_MASK, KEY_LEN, N, SALT_LEN, WIRE_FORS_OFF, WIRE_L0_AUTH_OFF, WIRE_L0_WOTS_OFF,
+    WIRE_L1_AUTH_OFF, WIRE_L1_WOTS_OFF, WIRE_L2_AUTH_OFF, WIRE_L2_WOTS_OFF, WIRE_SALT_OFF, WOTS_LAYER_LEN, WOTS_LEN, WOTS_STEPS, ct_eq_16, ct_eq_48,
+    t_fors_leaf, t_fors_node, t_fors_quad, t_h_msg_fin, t_ht_node, t_k_msg, t_wots_chain, t_wots_quad,
+};
+pub(crate) use blincs_verify::{IMPRINT_LEN, SIGNET_ID_LEN};
+
 /// Byte length of an indivisible keypair seed (`64` bytes: `sk_seed(32) || P(32)`).
 pub const SEED_LEN: usize = 64;
-/// Byte length of a [`crate::SignetId`] verifying key (`48` bytes: `P(32) || root(16)`).
-pub const SIGNET_ID_LEN: usize = 48;
 
-pub(crate) const N: usize = 16;
-pub(crate) const KEY_LEN: usize = 32;
-pub(crate) const SALT_LEN: usize = 32;
-
-// Hypertree: 3 binary Merkle layers [8, 8, 14], H = 30 bits (2^30 FORS slots).
-pub(crate) const HT_LAYERS: usize = 3;
-pub(crate) const H_L0: usize = 8;
-pub(crate) const H_L1: usize = 8;
-pub(crate) const H_L2: usize = 14;
 #[cfg(feature = "std")]
 pub(crate) const L0_LEAVES: usize = 1 << H_L0;
 #[cfg(feature = "std")]
 pub(crate) const L1_LEAVES: usize = 1 << H_L1;
 pub(crate) const L2_LEAVES: usize = 1 << H_L2;
 pub(crate) const HYPER_BITS: usize = H_L0 + H_L1 + H_L2;
-pub(crate) const HYPER_MASK: u32 = (1u32 << HYPER_BITS) - 1;
 
 // Host L2 full binary-heap cache (`h = 0..=14`, 1-based slots `1..32_768`, 512 KiB).
 #[cfg(feature = "std")]
@@ -50,71 +40,21 @@ pub(crate) const fn top_heap_slot(h: usize, u: usize) -> usize {
     (1usize << (H_L2 - h)) + u
 }
 
-// Table-free bit-sliced fixed-type multinomial Winternitz (`WOTS-MT`):
-// w = 5 (steps 0..4), L = 64 chains (32 32-byte folded Dual PRF pairs), fixed multiplicities
-// (23, 14, 12, 9, 6), exact verifier step sum S = 89, exact signer sum 167, zero grinding.
 pub(crate) const WOTS_W: usize = 5;
-pub(crate) const WOTS_STEPS: u8 = 4;
-pub(crate) const WOTS_LEN: usize = 64;
 pub(crate) const WOTS_QUADS: usize = WOTS_LEN / 4;
 pub(crate) const WOTS_VERIFY_SUM: u16 = 89;
 
-// Pure FORS forest: k = 16 binary trees of height a = 11 (2,048 leaves/tree, 32,768 leaves,
-// 1,024 32-byte folded Dual PRF pairs per tree = 16,384 pairs total, no grinding).
-pub(crate) const FORS_K: usize = 16;
-pub(crate) const FORS_A: usize = 11;
 pub(crate) const FORS_T: usize = 1 << FORS_A;
-pub(crate) const FORS_MASK: u16 = (1u16 << FORS_A) - 1;
 pub(crate) const FORS_QUADS_PER_TREE: usize = FORS_T / 4;
-pub(crate) const FORS_RECORD_LEN: usize = (1 + FORS_A) * N; // 192 B per tree
 pub(crate) const FORS_SECTION_LEN: usize = FORS_K * FORS_RECORD_LEN; // 3,072 B
 
-// Single-pass forward-streaming wire layout (`6,656 B`, zero padding bytes):
-//   [0,    32)   : R (32 B hedged salt)
-//   [32,   3104) : FORS (16 x 192 B records: s_i(16) || auth_{i,1..11}(176))
-//   [3104, 4128) : L0 WOTS-MT (64 x 16 B = 1,024 B)
-//   [4128, 4256) : L0 auth path (8 x 16 B = 128 B)
-//   [4256, 5280) : L1 WOTS-MT (64 x 16 B = 1,024 B)
-//   [5280, 5408) : L1 auth path (8 x 16 B = 128 B)
-//   [5408, 6432) : L2 WOTS-MT (64 x 16 B = 1,024 B)
-//   [6432, 6656) : L2 auth path (14 x 16 B = 224 B)
-pub(crate) const WOTS_LAYER_LEN: usize = WOTS_LEN * N;
-pub(crate) const WIRE_SALT_OFF: usize = 0;
-pub(crate) const WIRE_FORS_OFF: usize = WIRE_SALT_OFF + SALT_LEN;
-pub(crate) const WIRE_L0_WOTS_OFF: usize = WIRE_FORS_OFF + FORS_SECTION_LEN;
-pub(crate) const WIRE_L0_AUTH_OFF: usize = WIRE_L0_WOTS_OFF + WOTS_LAYER_LEN;
-pub(crate) const WIRE_L1_WOTS_OFF: usize = WIRE_L0_AUTH_OFF + H_L0 * N;
-pub(crate) const WIRE_L1_AUTH_OFF: usize = WIRE_L1_WOTS_OFF + WOTS_LAYER_LEN;
-pub(crate) const WIRE_L2_WOTS_OFF: usize = WIRE_L1_AUTH_OFF + H_L1 * N;
-pub(crate) const WIRE_L2_AUTH_OFF: usize = WIRE_L2_WOTS_OFF + WOTS_LAYER_LEN;
-/// Byte length of a BLINCS (`SLINCS-128[BLAKE3]`) [`crate::Imprint`] (`6,656` bytes).
-pub const IMPRINT_LEN: usize = WIRE_L2_AUTH_OFF + H_L2 * N;
-
-// 12 disjoint 4-bit counter-tweak domains in bits [57:54] (bits [63:58] = 0 -> 2^54 <= t < 2^58,
-// bit-for-bit identical to standard unmodified keyed BLAKE3 XOF sought to byte offset 64*t).
-pub(crate) const DOM_K_MSG: u64 = 0x1;
-pub(crate) const DOM_H_MSG_FIN: u64 = 0x2;
+// The 4 secret counter-tweak domains (owned exclusively by `SecretKey` in this module;
+// the 8 public domains live in standalone `blincs-verify`).
 pub(crate) const DOM_KDF_SALT: u64 = 0x3;
 pub(crate) const DOM_FORS_PRF: u64 = 0x4;
-pub(crate) const DOM_FORS_LEAF: u64 = 0x5;
-pub(crate) const DOM_FORS_NODE: u64 = 0x6;
-pub(crate) const DOM_FORS_QUAD: u64 = 0x7;
 pub(crate) const DOM_WOTS_PRF: u64 = 0x8;
-pub(crate) const DOM_WOTS_CHAIN: u64 = 0x9;
-pub(crate) const DOM_WOTS_QUAD: u64 = 0xA;
-pub(crate) const DOM_HT_NODE: u64 = 0xB;
 pub(crate) const DOM_SK_PRF: u64 = 0xC;
 pub(crate) const MAX_STD_XOF_COUNTER: u64 = 1u64 << 58;
-
-#[inline]
-pub(crate) const fn t_k_msg() -> u64 {
-    DOM_K_MSG << 54
-}
-
-#[inline]
-pub(crate) const fn t_h_msg_fin() -> u64 {
-    DOM_H_MSG_FIN << 54
-}
 
 #[inline]
 pub(crate) const fn t_kdf_salt() -> u64 {
@@ -127,38 +67,8 @@ pub(crate) const fn t_fors_prf(j: u32, tree: u8, pair: u16) -> u64 {
 }
 
 #[inline]
-pub(crate) const fn t_fors_leaf(j: u32, tree: u8, leaf: u16) -> u64 {
-    (DOM_FORS_LEAF << 54) | ((j as u64) << 15) | ((tree as u64) << 11) | (leaf as u64)
-}
-
-#[inline]
-pub(crate) const fn t_fors_node(j: u32, tree: u8, h: u8, u: u16) -> u64 {
-    (DOM_FORS_NODE << 54) | ((j as u64) << 19) | ((tree as u64) << 15) | ((h as u64) << 11) | (u as u64)
-}
-
-#[inline]
-pub(crate) const fn t_fors_quad(j: u32, lvl: u8, q: u8) -> u64 {
-    (DOM_FORS_QUAD << 54) | ((j as u64) << 4) | ((lvl as u64) << 2) | (q as u64)
-}
-
-#[inline]
 pub(crate) const fn t_wots_prf(layer: u8, tree: u32, leaf: u16, pair: u8) -> u64 {
     (DOM_WOTS_PRF << 54) | ((layer as u64) << 41) | ((tree as u64) << 19) | ((leaf as u64) << 5) | (pair as u64)
-}
-
-#[inline]
-pub(crate) const fn t_wots_chain(layer: u8, tree: u32, leaf: u16, c: u8, step: u8) -> u64 {
-    (DOM_WOTS_CHAIN << 54) | ((layer as u64) << 44) | ((tree as u64) << 22) | ((leaf as u64) << 8) | ((c as u64) << 2) | (step as u64)
-}
-
-#[inline]
-pub(crate) const fn t_wots_quad(layer: u8, tree: u32, leaf: u16, lvl: u8, q: u8) -> u64 {
-    (DOM_WOTS_QUAD << 54) | ((layer as u64) << 42) | ((tree as u64) << 20) | ((leaf as u64) << 6) | ((lvl as u64) << 4) | (q as u64)
-}
-
-#[inline]
-pub(crate) const fn t_ht_node(layer: u8, tree: u32, h: u8, u: u16) -> u64 {
-    (DOM_HT_NODE << 54) | ((layer as u64) << 40) | ((tree as u64) << 18) | ((h as u64) << 14) | (u as u64)
 }
 
 #[inline]
@@ -339,32 +249,8 @@ impl HtCoords {
     }
 }
 
-/// Constant-time equality over two 16-byte digests via `blake3-servil-core`'s branchless `Hash::eq`.
-#[inline]
-pub(crate) fn ct_eq_16(a: &[u8; N], b: &[u8; N]) -> bool {
-    let mut x = [0u8; 32];
-    let mut y = [0u8; 32];
-    x[..N].copy_from_slice(a);
-    y[..N].copy_from_slice(b);
-    Hash::from_bytes(x) == y
-}
-
 /// Constant-time equality over two 32-byte digests via `blake3-servil-core`'s branchless `Hash::eq`.
 #[inline]
 pub(crate) fn ct_eq_32(a: &[u8; 32], b: &[u8; 32]) -> bool {
     Hash::from_bytes(*a) == *b
-}
-
-/// Constant-time equality over two 48-byte verifying keys (`P(32) || root(16)`).
-#[inline]
-pub(crate) fn ct_eq_48(a: &[u8; SIGNET_ID_LEN], b: &[u8; SIGNET_ID_LEN]) -> bool {
-    let mut a0 = [0u8; 32];
-    let mut b0 = [0u8; 32];
-    a0.copy_from_slice(&a[..32]);
-    b0.copy_from_slice(&b[..32]);
-    let mut a1 = [0u8; N];
-    let mut b1 = [0u8; N];
-    a1.copy_from_slice(&a[32..]);
-    b1.copy_from_slice(&b[32..]);
-    ct_eq_32(&a0, &b0) & ct_eq_16(&a1, &b1)
 }

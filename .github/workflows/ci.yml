@@ -85,5 +85,5 @@ jobs:
         run: |
           cargo nextest run --workspace --locked
           cargo nextest run --workspace --features glitch-hardening --locked
-          RUSTFLAGS="-D warnings" cargo test --no-default-features --lib --locked
+          RUSTFLAGS="-D warnings" cargo test --no-default-features --test no_std_compact --locked
           cargo test --workspace --doc --locked
