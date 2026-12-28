@@ -176,6 +176,26 @@ CONTROLS = [
         "mode 0640 must be rejected",
         True,
     ),
+    (
+        "signature::Verifier::verify enforces the VerifyingKey::verify result",
+        "src/lib.rs",
+        "            VerifyingKey::verify(self, b\"\", msg, sig.as_bytes()).map_err(|_| signature::Error::new())",
+        "            let _ = (msg, sig);\n            Ok(())",
+        ["--features", "signature", "--test", "integration"],
+        "signature_traits_verify_with_empty_context_and_encode",
+        "trait verify must reject one flipped byte",
+        False,
+    ),
+    (
+        "signature::Verifier::verify binds the empty context",
+        "src/lib.rs",
+        "            VerifyingKey::verify(self, b\"\", msg, sig.as_bytes()).map_err(|_| signature::Error::new())",
+        "            VerifyingKey::verify(self, b\"x\", msg, sig.as_bytes()).map_err(|_| signature::Error::new())",
+        ["--features", "signature", "--test", "integration"],
+        "signature_traits_verify_with_empty_context_and_encode",
+        "trait verify must accept an empty-context signature",
+        False,
+    ),
 ]
 
 if platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64"):

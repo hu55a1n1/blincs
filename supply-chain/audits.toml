@@ -39,3 +39,9 @@ who = "John Servil <johnservil@users.noreply.github.com>"
 criteria = "agent-safe-to-deploy"
 version = "0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph"
 notes = "Single-file version constant crate published from servil-software-factory/BLAKE3@f54c170a (tag v0.21.0+b3-dg304fyxd2cy674sqs220z42ga22cmmm6j7gcz2tp0hqtzrppdp1; byte-reproducible .crate SHA-256 bb05a352a9cf0b5d22e9b0ab8ec3ceffa74c79e789070dff543f46cf61cd4eb0, BLAKE3 b469e64e5c77f796d7e63b7611459eec1f1b8113cb6c61577427f2aed612c0a8); #![no_std], zero unsafe, zero dependencies."
+
+[[audits.signature]]
+who = "Shoaib Ahmed <hu55a1n1@users.noreply.github.com>"
+criteria = "agent-safe-to-deploy"
+version = "3.0.0"
+notes = "Agent-assisted full read (Claude, directed by the PR author) of the unpacked crates.io .crate, SHA-256 28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5 (equal to the Cargo.lock checksum): 15 files, 1572 lines. #![no_std], #![forbid(unsafe_code)], zero unsafe, zero build script, zero proc macro, zero FFI or I/O. Trait definitions, the opaque `Error` struct and forwarding blanket impls. Zero dependencies in this build. Enabled features: none; alloc, digest and rand_core are off."

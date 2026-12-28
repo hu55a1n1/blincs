@@ -35,6 +35,9 @@ include = [
     "/LICENSE-*",
 ]
 
+[package.metadata.docs.rs]
+features = ["signature"]
+
 [features]
 default = ["std"]
 # Host `std` support: enables heap-cached wide-SIMD `SigningKey`, `Signature`, on-disk `Randomness`, and `std::io::Write` for `Verifier`.
@@ -44,10 +47,15 @@ std = ["blincs-verify/std"]
 # and checks constant-time equality before pre-release Verify. Recommended for physically exposed
 # deployments (such as Cortex-M / HSM signers).
 glitch-hardening = []
+# Opt-in RustCrypto `signature` 3 trait impls (with `std`): `Verifier<Signature>` for `VerifyingKey` and
+# `SignatureEncoding` for `Signature`. The trait path verifies with the empty context.
+# Adds the crate `signature`; the default build depends on `blake3-servil-core` only.
+signature = ["dep:signature"]
 
 [dependencies]
 blake3-servil-core = { version = "=0.21.0", default-features = false }
 blincs-verify = { version = "=0.1.0", path = "crates/blincs-verify" }
+signature = { version = "3", default-features = false, optional = true }
 
 # Tests run at release speed with debug assertions and overflow checks on.
 [profile.test]

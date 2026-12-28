@@ -41,6 +41,33 @@
 //! compact.sign_into(&[0x22u8; 32], b"demo", b"compact", &mut out);
 //! assert!(compact.verifying_key().verify(b"demo", b"compact", &out).is_ok());
 //! ```
+//!
+//! **RustCrypto `signature` traits:** Cargo feature `signature` is off by default. With `signature`
+//! and `std`, `VerifyingKey` implements `signature::Verifier<Signature>` and `Signature` implements
+//! `signature::SignatureEncoding`. The trait path verifies with the empty context (`ctx = b""`).
+//! `blincs::Verifier` is the streaming verifier struct; `signature::Verifier` is the trait.
+//! Method-call syntax on a `VerifyingKey` value selects the inherent 3-argument `verify`. Generic
+//! code bound on `V: signature::Verifier<S>` calls the trait method, and concrete code selects it
+//! with `signature::Verifier::verify(&vk, message, &sig)`.
+//!
+//! ```rust
+//! # #[cfg(all(feature = "std", feature = "signature"))]
+//! # {
+//! use signature::{SignatureEncoding, Verifier};
+//!
+//! fn check_and_decode<V, S>(vk: &V, message: &[u8], sig: &S) -> Result<S, signature::Error>
+//! where
+//!     V: Verifier<S>,
+//!     S: SignatureEncoding,
+//! {
+//!     vk.verify(message, sig)?;
+//!     S::try_from(sig.to_bytes().as_ref()).map_err(|_| signature::Error::new())
+//! }
+//! # fn with_blincs_types(vk: &blincs::VerifyingKey, sig: &blincs::Signature) -> Result<blincs::Signature, signature::Error> {
+//! #     check_and_decode(vk, b"hello, world", sig)
+//! # }
+//! # }
+//! ```
 
 #![cfg_attr(not(feature = "std"), no_std)]
 #![deny(unsafe_code)]
@@ -179,6 +206,41 @@ mod host {
         #[inline]
         fn try_from(bytes: &[u8]) -> Result<Self, Self::Error> {
             Self::from_bytes(bytes)
+        }
+    }
+
+    /// Available with Cargo features `signature` and `std`. Return the wire signature as heap bytes (zero copy).
+    #[cfg(feature = "signature")]
+    impl From<Signature> for Box<[u8]> {
+        #[inline]
+        fn from(sig: Signature) -> Self {
+            sig.0
+        }
+    }
+
+    /// Available with Cargo features `signature` and `std`. RustCrypto `signature::SignatureEncoding`
+    /// for the canonical Volatile `[10, 10, 14]` wire signature (`5,972` B). `to_bytes` returns a heap copy.
+    #[cfg(feature = "signature")]
+    impl signature::SignatureEncoding for Signature {
+        type Repr = Box<[u8]>;
+
+        #[inline]
+        fn encoded_len(&self) -> usize {
+            self.as_bytes().len()
+        }
+    }
+
+    /// Available with Cargo features `signature` and `std`. RustCrypto `signature::Verifier` over an
+    /// in-memory message with the **empty context**: it returns `Ok(())` exactly when
+    /// `VerifyingKey::verify(b"", msg, sig.as_bytes())` returns `Ok(())`. A signature made with a
+    /// different context fails here. This path accepts the canonical Volatile `[10, 10, 14]`
+    /// [`Signature`] only; the inherent [`VerifyingKey::verify`] accepts each valid shape and each
+    /// context of 0 to 255 bytes. For a `Signature` value, the one inherent error is
+    /// `VerifyError::InvalidSignature`.
+    #[cfg(feature = "signature")]
+    impl signature::Verifier<Signature> for VerifyingKey {
+        fn verify(&self, msg: &[u8], sig: &Signature) -> Result<(), signature::Error> {
+            VerifyingKey::verify(self, b"", msg, sig.as_bytes()).map_err(|_| signature::Error::new())
         }
     }
 

@@ -12,6 +12,7 @@ Runs every check required before pushing or merging:
   - cargo clippy --workspace --all-targets -- -D warnings + no_std + glitch-hardening
   - RUSTDOCFLAGS="-D warnings" cargo doc --workspace --no-deps + no_std
   - cargo nextest run --workspace + glitch-hardening + cargo test --doc
+  - the same clippy, rustdoc, nextest and doctest steps with --features signature
   - bare-metal Arm Cortex-M33 & Cortex-M55 MVE builds (`blincs-verify` + `no_std` `blincs` CompactSigningKey)
   - planted-fault positive controls in an isolated disposable copy (tools/controls.py)
 """
@@ -99,11 +100,15 @@ def main():
         run("rustfmt", ["cargo", "fmt", "--all", "--", "--check"])
         run("clippy", ["cargo", "clippy", "--workspace", "--all-targets", *patch_args, "--", "-D", "warnings"])
         run("clippy (glitch-hardening)", ["cargo", "clippy", "--workspace", "--all-targets", "--features", "glitch-hardening", *patch_args, "--", "-D", "warnings"])
+        run("clippy (signature)", ["cargo", "clippy", "--workspace", "--all-targets", "--features", "signature", *patch_args, "--", "-D", "warnings"])
         run("clippy (no_std)", ["cargo", "clippy", "--no-default-features", "--lib", *patch_args, "--", "-D", "warnings"])
+        run("clippy (no_std, signature)", ["cargo", "clippy", "--no-default-features", "--features", "signature", "--lib", *patch_args, "--", "-D", "warnings"])
         run("rustdoc", ["cargo", "doc", "--workspace", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
+        run("rustdoc (signature)", ["cargo", "doc", "--workspace", "--no-deps", "--features", "signature", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
         run("rustdoc (no_std)", ["cargo", "doc", "--no-default-features", "--no-deps", *patch_args], extra_env={"RUSTDOCFLAGS": "-D warnings"})
         run("nextest", ["cargo", "nextest", "run", "--workspace", *patch_args])
         run("nextest (glitch-hardening)", ["cargo", "nextest", "run", "--workspace", "--features", "glitch-hardening", *patch_args])
+        run("nextest (signature)", ["cargo", "nextest", "run", "--workspace", "--features", "signature", *patch_args])
         run("blincs-verify standalone tests (default no_std)", ["cargo", "test", "-p", "blincs-verify", "--no-default-features", *patch_args])
         run("blincs-verify standalone tests (std)", ["cargo", "test", "-p", "blincs-verify", "--features", "std", *patch_args])
         run(
@@ -118,6 +123,7 @@ def main():
         )
         run("doctests", ["cargo", "test", "--workspace", "--doc", *patch_args])
         run("doctests (no_std)", ["cargo", "test", "-p", "blincs", "--no-default-features", "--doc", *patch_args])
+        run("doctests (signature)", ["cargo", "test", "-p", "blincs", "--features", "signature", "--doc", *patch_args])
         if not args.blake3_path and not has_git_patch():
             pkg_allow = ["--allow-dirty"] if args.skip_clean_check else []
             run("cargo package workspace", ["cargo", "package", "--workspace", "--locked", *pkg_allow])

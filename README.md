@@ -66,6 +66,16 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 }
 ```
 
+## RustCrypto `signature` Traits
+
+Turn on the Cargo feature `signature` of `blincs`, and add the crate `signature` 3 as a dependency of your crate.
+
+With Cargo features `signature` and `std`, `VerifyingKey` implements `signature::Verifier<Signature>` and `Signature` implements `signature::SignatureEncoding`.
+
+The trait path verifies with the empty context: `signature::Verifier::verify(&vk, message, &sig)` returns `Ok(())` exactly when `VerifyingKey::verify(&vk, b"", message, sig.as_bytes())` returns `Ok(())`. Sign with `ctx = b""` for a verifier on this path. Each protocol that uses one key on this path shares that one context domain.
+
+The crate docs in [`src/lib.rs`](src/lib.rs) give the generic example, the name rule (`blincs::Verifier` and `signature::Verifier`) and the method-selection rule.
+
 ## Why `Randomness` Hedges the Platform CSPRNG
 
 Host signing hedges the platform CSPRNG with an in-process BLAKE3 ratchet and a persistent seed file (`blincs.salt`), which strictly dominates relying on the platform CSPRNG alone and preserves full OS entropy whenever the platform CSPRNG is healthy. Read-only or bare-metal hosts with a hardware TRNG can instead pass caller-drawn 32-byte randomness via `#![no_std]` `CompactSigningKey::sign_into`. For the full logical-dominance argument and historical evidence, see the `Randomness` rationale in [`src/randomness.rs`](src/randomness.rs).

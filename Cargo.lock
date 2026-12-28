@@ -23,6 +23,7 @@ version = "0.1.0"
 dependencies = [
  "blake3-servil-core",
  "blincs-verify",
+ "signature",
 ]
 
 [[package]]
@@ -32,6 +33,13 @@ dependencies = [
  "blake3-servil-core",
 ]
 
+[[package]]
+name = "signature"
+version = "3.0.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "28d567dcbaf0049cb8ac2608a76cd95ff9e4412e1899d389ee400918ca7537f5"
+
 [metadata]
 "hashset blake3-servil-core 0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-qumzrceaz5hjlcadqu6ijz3jdzosstcwxhgvp57tsj74avsdhspa.sha256-w4lt6wiresyo5fvcd63dowyo3aft3xnlij2pw2ubl5bjxpnka7eq"
 "hashset blake3-servil-version 0.21.0+b3-bcd9g9mgqs46jd7a562vmtgwztdn6hf5tzf1qprmzmjv2bm2y6ph (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-wru6mts4o73znv7ghn3bcrm65qprxaitznwgcv3ue7zk5vqsycua.sha256-xmc2guvjz4fv2ixjwcvy5q6o76tuy6phredq372uh5dm6yonj2ya"
+"hashset signature 3.0.0 (registry+https://github.com/rust-lang/crates.io-index)" = "blake3-xripik4absecbfhmj3odxatc3lfr4krob2j4xrt2r53hkadpuuya.sha256-fdkwpxf26acjzofmeyeko3gzl746iqjodcm5hcpoiaerrstvg72q"

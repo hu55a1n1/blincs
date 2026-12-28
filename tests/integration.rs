@@ -344,3 +344,73 @@ fn randomness_state_file_security_guards_and_rotation() {
         }
     }
 }
+
+#[test]
+fn signature_feature_is_opt_in() {
+    // Gate key for cargo causal, which runs default features and needs a red base in `api` mode; update it with the manifest.
+    let manifest = include_str!("../Cargo.toml");
+    assert!(manifest.lines().any(|line| line == r#"signature = ["dep:signature"]"#));
+    assert!(manifest.lines().any(|line| line == r#"default = ["std"]"#));
+    assert!(manifest.lines().any(|line| line == r#"std = ["blincs-verify/std"]"#));
+}
+
+#[cfg(feature = "signature")]
+#[test]
+fn signature_traits_verify_with_empty_context_and_encode() {
+    use signature::SignatureEncoding;
+
+    fn check_and_decode<V, S>(vk: &V, message: &[u8], sig: &S) -> Result<S, signature::Error>
+    where
+        V: signature::Verifier<S>,
+        S: SignatureEncoding,
+    {
+        vk.verify(message, sig)?;
+        S::try_from(sig.to_bytes().as_ref()).map_err(|_| signature::Error::new())
+    }
+
+    let kats = load_kats();
+    let k = kats.iter().find(|k| k.name == "volatile_10_10_14_canon").unwrap();
+    let sk = SigningKey::from_seed(&k.seed);
+    let vk = sk.verifying_key();
+    let sig = sk.sign_deterministic_kat(&k.opt_rand, b"", &k.msg);
+
+    // Accept: the trait path equals the inherent path with the empty context.
+    assert!(signature::Verifier::verify(&vk, &k.msg, &sig).is_ok(), "trait verify must accept an empty-context signature");
+    assert_eq!(vk.verify(b"", &k.msg, sig.as_bytes()), Ok(()));
+
+    // Reject one flipped byte.
+    let mut flipped_bytes = *sig.as_bytes();
+    flipped_bytes[VOLATILE_SIG_LEN - 1] ^= 0x01;
+    let flipped = Signature::from_bytes(&flipped_bytes).unwrap();
+    assert!(signature::Verifier::verify(&vk, &k.msg, &flipped).is_err(), "trait verify must reject one flipped byte");
+    assert_eq!(vk.verify(b"", &k.msg, flipped.as_bytes()), Err(VerifyError::InvalidSignature));
+
+    // Reject one changed message (one added byte).
+    let mut longer_msg = k.msg.clone();
+    longer_msg.push(0x00);
+    assert!(signature::Verifier::verify(&vk, &longer_msg, &sig).is_err(), "trait verify must reject a changed message");
+    assert_eq!(vk.verify(b"", &longer_msg, sig.as_bytes()), Err(VerifyError::InvalidSignature));
+
+    // Reject a signature made with a context of 1 byte or more.
+    assert!(!k.ctx.is_empty());
+    let ctx_sig = Signature::from_bytes(&k.sig).unwrap();
+    assert_eq!(vk.verify(&k.ctx, &k.msg, ctx_sig.as_bytes()), Ok(()));
+    assert!(signature::Verifier::verify(&vk, &k.msg, &ctx_sig).is_err(), "trait verify must reject a signature made with a context");
+    assert_eq!(vk.verify(b"", &k.msg, ctx_sig.as_bytes()), Err(VerifyError::InvalidSignature));
+    assert_eq!(vk.verify(&k.ctx, &k.msg, sig.as_bytes()), Err(VerifyError::InvalidSignature));
+
+    // Encoding: each byte view holds the same bytes.
+    assert_eq!(sig.to_bytes().as_ref(), sig.as_bytes().as_slice());
+    assert_eq!(Box::<[u8]>::from(sig.clone()).as_ref(), sig.as_bytes().as_slice());
+    assert_eq!(sig.encoded_len(), sig.to_bytes().as_ref().len());
+    assert_eq!(sig.encoded_len(), VOLATILE_SIG_LEN);
+
+    // Length boundary of the decode path.
+    assert!(Signature::try_from(&sig.as_bytes()[..VOLATILE_SIG_LEN - 1]).is_err());
+    let mut one_more = sig.as_bytes().to_vec();
+    one_more.push(0x00);
+    assert!(Signature::try_from(one_more.as_slice()).is_err());
+
+    // Generic path: verify, encode and decode through the trait bounds.
+    assert_eq!(check_and_decode(&vk, &k.msg, &sig).unwrap(), sig);
+}
