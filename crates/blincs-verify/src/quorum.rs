@@ -349,11 +349,64 @@ pub fn verify_batch(items: &[(VerifyingKey, &[u8])], ctx: &[u8], msg: &[u8]) -> 
         return Err(VerifyError::InvalidHeader);
     }
     ensure_init();
-    for &(vk, sig) in items {
-        let hdr = parse_and_validate_header(sig).ok_or(VerifyError::InvalidHeader)?;
-        if !verify_parsed(vk.as_bytes(), &hdr, ctx, msg, sig) {
-            return Err(VerifyError::InvalidSignature);
+    #[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+    {
+        use crate::verify_core::{VERIFY_BATCH_CAP, verify_parsed_same_key_batch};
+        let mut i = 0usize;
+        while i < items.len() {
+            let sig0 = items[i].1;
+            let hdr0 = parse_and_validate_header(sig0).ok_or(VerifyError::InvalidHeader)?;
+            let hdr_len = hdr0.shape.header_len();
+            let p_off = hdr_len - 64;
+            // Fast raw-slice peek avoids batch array setup on isolated/distinct-key runs.
+            let next_matches = items.get(i + 1).is_some_and(|&(_, next_sig)| {
+                next_sig.len() == sig0.len() && next_sig[0..4] == sig0[0..4] && next_sig[p_off..p_off + 32] == sig0[p_off..p_off + 32]
+            });
+            if !next_matches {
+                if !verify_parsed(items[i].0.as_bytes(), &hdr0, ctx, msg, sig0) {
+                    return Err(VerifyError::InvalidSignature);
+                }
+                i += 1;
+                continue;
+            }
+            let mut vks = [[0u8; crate::shape::VERIFYING_KEY_LEN]; VERIFY_BATCH_CAP];
+            let mut hdrs = [hdr0; VERIFY_BATCH_CAP];
+            let mut sigs: [&[u8]; VERIFY_BATCH_CAP] = [sig0; VERIFY_BATCH_CAP];
+            vks[0] = *items[i].0.as_bytes();
+            let mut run = 1usize;
+            while run < VERIFY_BATCH_CAP && i + run < items.len() {
+                let next_sig = items[i + run].1;
+                if next_sig.len() != sig0.len() || next_sig[0..4] != sig0[0..4] || next_sig[p_off..p_off + 32] != sig0[p_off..p_off + 32] {
+                    break;
+                }
+                let Some(hdr) = parse_and_validate_header(next_sig) else {
+                    break;
+                };
+                debug_assert!(hdr.p == hdr0.p && hdr.shape == hdr0.shape);
+                vks[run] = *items[i + run].0.as_bytes();
+                hdrs[run] = hdr;
+                sigs[run] = next_sig;
+                run += 1;
+            }
+            if run >= 2 {
+                if !verify_parsed_same_key_batch(&vks[..run], &hdrs[..run], &sigs[..run], ctx, msg) {
+                    return Err(VerifyError::InvalidSignature);
+                }
+            } else if !verify_parsed(&vks[0], &hdr0, ctx, msg, sig0) {
+                return Err(VerifyError::InvalidSignature);
+            }
+            i += run;
         }
+        return Ok(());
     }
-    Ok(())
+    #[cfg(not(any(target_arch = "x86_64", target_arch = "aarch64")))]
+    {
+        for &(vk, sig) in items {
+            let hdr = parse_and_validate_header(sig).ok_or(VerifyError::InvalidHeader)?;
+            if !verify_parsed(vk.as_bytes(), &hdr, ctx, msg, sig) {
+                return Err(VerifyError::InvalidSignature);
+            }
+        }
+        Ok(())
+    }
 }

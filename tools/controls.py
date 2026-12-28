@@ -3,6 +3,7 @@
 
 from pathlib import Path
 import os
+import platform
 import shutil
 import signal
 import subprocess
@@ -176,6 +177,20 @@ CONTROLS = [
         True,
     ),
 ]
+
+if platform.machine().lower() in ("x86_64", "amd64", "aarch64", "arm64"):
+    CONTROLS.append(
+        (
+            "verify_parsed_same_key_batch enforces every slot's H_VK commitment match",
+            "crates/blincs-verify/src/verify_core.rs",
+            "    let mut all_ok = true;\n    for k in 0..b {\n        let mut cand = [0u8; VERIFYING_KEY_LEN];\n        cand.copy_from_slice(&vk_hashes[k][..VERIFYING_KEY_LEN]);\n        all_ok &= ct_eq(&cand, &vks[k]);\n    }\n    all_ok",
+            "    let mut cand = [0u8; VERIFYING_KEY_LEN];\n    cand.copy_from_slice(&vk_hashes[0][..VERIFYING_KEY_LEN]);\n    ct_eq(&cand, &vks[0])",
+            ["--test", "kats_and_quorum"],
+            "verify_batch_distinct_salts_mixed_keys_long_messages_and_single_bit_tampers",
+            "batched same-key verify must reject single-bit tamper",
+            False,
+        )
+    )
 
 
 def run_bounded(cmd, cwd, env, timeout_secs, label):

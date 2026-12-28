@@ -318,3 +318,62 @@ fn blake3_0210_compressor_api_and_tamper_rejection() {
     assert_eq!(got, full.as_bytes()[..16]);
     assert_ne!(got, blincs_verify::__internal::compress_at_16(&comp, b"blincs-0210", 8));
 }
+
+#[test]
+fn verify_batch_distinct_salts_mixed_keys_long_messages_and_single_bit_tampers() {
+    use blincs::SigningKey;
+
+    let sk1 = SigningKey::from_seed(&[0x41u8; 32]);
+    let sk2 = SigningKey::from_seed(&[0x42u8; 32]);
+    let vk1 = sk1.verifying_key();
+    let vk2 = sk2.verifying_key();
+    let ctx = b"BLINCS-batch-test";
+
+    for msg in [b"short-digest-32-bytes-0123456789".as_slice(), &[0x5Au8; 1024]] {
+        // 33 distinct signatures from sk1 (unique randomizer R -> unique j, FORS, WOTS, HT paths),
+        // covering CAP-1, CAP, CAP+1, 2*CAP, and 2*CAP+1 on both x86_64 (CAP=16) and aarch64 (CAP=4).
+        let sigs1: Vec<_> = (0u8..33).map(|i| sk1.sign_deterministic_kat(&[i.wrapping_mul(17).wrapping_add(1); 32], ctx, msg)).collect();
+        let sigs2: Vec<_> = (0u8..4).map(|i| sk2.sign_deterministic_kat(&[i.wrapping_mul(29).wrapping_add(3); 32], ctx, msg)).collect();
+
+        for len in [0usize, 1, 2, 3, 4, 5, 8, 9, 15, 16, 17, 32, 33] {
+            let items: Vec<_> = sigs1[..len].iter().map(|s| (vk1, s.as_bytes().as_slice())).collect();
+            assert_eq!(verify_batch(&items, ctx, msg), Ok(()), "valid same-key batch len={len} msg_len={}", msg.len());
+        }
+
+        // Mixed runs combining batched same-key runs and isolated distinct-key items.
+        let mixed = [
+            (vk1, sigs1[0].as_bytes().as_slice()),
+            (vk1, sigs1[1].as_bytes().as_slice()),
+            (vk2, sigs2[0].as_bytes().as_slice()),
+            (vk1, sigs1[2].as_bytes().as_slice()),
+            (vk1, sigs1[3].as_bytes().as_slice()),
+            (vk1, sigs1[4].as_bytes().as_slice()),
+            (vk2, sigs2[1].as_bytes().as_slice()),
+            (vk2, sigs2[2].as_bytes().as_slice()),
+            (vk2, sigs2[3].as_bytes().as_slice()),
+        ];
+        assert_eq!(verify_batch(&mixed, ctx, msg), Ok(()), "mixed valid batch msg_len={}", msg.len());
+
+        // Single-bit tamper in first, middle, and last slots of a 16-sig batched run
+        // across header R, FORS, WOTS, and HT regions must be rejected.
+        let base_items: Vec<_> = sigs1[..16].iter().map(|s| (vk1, s.as_bytes().as_slice())).collect();
+        for bad_slot in [0usize, 3, 7, 15] {
+            for flip_off in [40usize, 100, 2600, sigs1[bad_slot].as_bytes().len() - 1] {
+                let mut tampered = sigs1[bad_slot].as_bytes().to_vec();
+                tampered[flip_off] ^= 0x01;
+                let mut items = base_items.clone();
+                items[bad_slot] = (vk1, tampered.as_slice());
+                assert_eq!(
+                    verify_batch(&items, ctx, msg),
+                    Err(VerifyError::InvalidSignature),
+                    "batched same-key verify must reject single-bit tamper slot={bad_slot} off={flip_off}"
+                );
+            }
+        }
+
+        // Mismatched VK on one slot inside a same-P run must also fail cleanly.
+        let mut wrong_vk = base_items;
+        wrong_vk[15].0 = vk2;
+        assert_eq!(verify_batch(&wrong_vk, ctx, msg), Err(VerifyError::InvalidSignature), "batched same-key verify must reject wrong vk in run");
+    }
+}

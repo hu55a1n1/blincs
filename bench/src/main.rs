@@ -155,5 +155,20 @@ fn main() {
     });
     report("batch verify 32 sigs", &bb, 0);
 
+    let batch32_distinct_salts: Vec<_> = (0u8..32).map(|i| sk.sign_deterministic_kat(&[i.wrapping_mul(13).wrapping_add(7); 32], ctx, &digest)).collect();
+    let batch32_same_key_refs: Vec<_> = batch32_distinct_salts.iter().map(|s| (vk, s.as_bytes().as_slice())).collect();
+    let bbs = clocks::measure(10, 100_000_000, || {
+        assert!(black_box(verify_batch(&batch32_same_key_refs, ctx, &digest)).is_ok());
+    });
+    report("batch verify 32 (same key, 32 salts)", &bbs, 0);
+
+    let distinct_keys: Vec<_> = (0u8..8).map(|i| SigningKey::from_seed(&[i.wrapping_add(10); SEED_LEN])).collect();
+    let distinct_sigs: Vec<_> = distinct_keys.iter().enumerate().map(|(i, k)| (k.verifying_key(), k.sign_deterministic_kat(&[i as u8 + 1; 32], ctx, &digest))).collect();
+    let batch32_distinct_refs: Vec<_> = (0..32).map(|i| (distinct_sigs[i % 8].0, distinct_sigs[i % 8].1.as_bytes().as_slice())).collect();
+    let bbd = clocks::measure(10, 100_000_000, || {
+        assert!(black_box(verify_batch(&batch32_distinct_refs, ctx, &digest)).is_ok());
+    });
+    report("batch verify 32 (8 alternating keys)", &bbd, 0);
+
     let _ = std::fs::remove_dir_all(&dir);
 }

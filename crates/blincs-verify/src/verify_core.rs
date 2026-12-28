@@ -527,3 +527,400 @@ pub fn verify_parsed(vk: &[u8; VERIFYING_KEY_LEN], hdr: &ParsedHeader, ctx: &[u8
     let x = derive_x(&pub_th, &d_msg, &hdr.r);
     verify_core_from_x(&pub_th, vk, hdr, &x, sig)
 }
+
+/// Maximum number of same-`(P, shape)` signatures verified together in one
+/// zero-allocation single-core SIMD lockstep batch.
+///
+/// Sized to match each architecture's SIMD lane width and L1D cache: `16` on
+/// x86-64 (saturating 16/32-lane AVX-512 and 8-lane AVX2 `HT`/`QuadFold64`
+/// waves) and `4` on AArch64 (saturating 4-lane NEON `x4_one_block` / `4 x 11`
+/// FORS while keeping the stack frame under `16 KiB` in L1D).
+#[cfg(target_arch = "x86_64")]
+pub(crate) const VERIFY_BATCH_CAP: usize = 16;
+#[cfg(target_arch = "aarch64")]
+pub(crate) const VERIFY_BATCH_CAP: usize = 4;
+
+/// Stack scratch for single-core SIMD batch verification of up to `VERIFY_BATCH_CAP`
+/// signatures sharing `(P, shape)` (`0 B` heap, `#![no_std]`, `#![forbid(unsafe_code)]`).
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+struct BatchWotsScratch {
+    w_a: [[u8; N]; 41 * VERIFY_BATCH_CAP],
+    w_b: [[u8; N]; 41 * VERIFY_BATCH_CAP],
+    w_ctr: [u64; 41 * VERIFY_BATCH_CAP],
+    ends: [[[u8; N]; WOTS_LEN]; VERIFY_BATCH_CAP],
+    mid16: [[u8; N]; 16 * VERIFY_BATCH_CAP],
+    mid4: [[u8; N]; 4 * VERIFY_BATCH_CAP],
+    qf_ctr: [u64; 16 * VERIFY_BATCH_CAP],
+}
+
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+impl BatchWotsScratch {
+    #[inline]
+    fn new() -> Self {
+        Self {
+            w_a: [[0u8; N]; 41 * VERIFY_BATCH_CAP],
+            w_b: [[0u8; N]; 41 * VERIFY_BATCH_CAP],
+            w_ctr: [0u64; 41 * VERIFY_BATCH_CAP],
+            ends: [[[0u8; N]; WOTS_LEN]; VERIFY_BATCH_CAP],
+            mid16: [[0u8; N]; 16 * VERIFY_BATCH_CAP],
+            mid4: [[0u8; N]; 4 * VERIFY_BATCH_CAP],
+            qf_ctr: [0u64; 16 * VERIFY_BATCH_CAP],
+        }
+    }
+}
+
+/// Verify `2..=VERIFY_BATCH_CAP` pre-validated signatures sharing `(hdr.p, hdr.shape)`
+/// against one `(ctx, msg)` in single-core SIMD lockstep (`0 B` heap).
+///
+/// Every verification stage with fixed 16/32/64-byte inputs (short `D_MSG`, `X`,
+/// level-major `FORS`, `Fold11` `g0`/`g1`, 4-wave `WOTS-MT`, `QuadFold64`, `HT`
+/// Merkle paths, and plain `H_VK`) runs across all `b` signatures via
+/// `blake3-servil-core` SIMD kernels on the calling core; `K_MSG` (60 B) and
+/// `Fold11` `g2`/`top` (48 B) run per-slot.
+#[cfg(any(target_arch = "x86_64", target_arch = "aarch64"))]
+pub(crate) fn verify_parsed_same_key_batch(vks: &[[u8; VERIFYING_KEY_LEN]], hdrs: &[ParsedHeader], sigs: &[&[u8]], ctx: &[u8], msg: &[u8]) -> bool {
+    let b = vks.len();
+    debug_assert!((2..=VERIFY_BATCH_CAP).contains(&b));
+    debug_assert_eq!(hdrs.len(), b);
+    debug_assert_eq!(sigs.len(), b);
+    let shape = hdrs[0].shape;
+    let shape4 = shape.to_bytes();
+    debug_assert!(hdrs.iter().all(|h| h.p == hdrs[0].p && h.shape == shape));
+
+    let pub_th = Compressor::new(Mode::Keyed(&hdrs[0].p)).on_this_core();
+
+    // 1. K_MSG derivation (`b` 60-byte compressions; `compress_many_at` requires 16/32/64 B).
+    let mut k_msgs = [[0u8; KEY_LEN]; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        k_msgs[k] = derive_k_msg(&pub_th, &vks[k], &hdrs[k].r, shape, hdrs[k].e_hi);
+    }
+
+    // 2. Batched D_MSG (single-block multi-key SIMD when framed <= 64 B, else keyed tree hash).
+    let mut d_msgs = [[0u8; 32]; VERIFY_BATCH_CAP];
+    let framed_len = 2 + ctx.len() + msg.len();
+    if framed_len <= 64 {
+        let mut blk = [0u8; 64];
+        blk[0] = 0x00;
+        blk[1] = ctx.len() as u8;
+        blk[2..2 + ctx.len()].copy_from_slice(ctx);
+        blk[2 + ctx.len()..framed_len].copy_from_slice(msg);
+        blake3_servil_core::throughput::hash_many_keyed_one(&k_msgs[..b], &blk[..framed_len], &mut d_msgs[..b]);
+    } else {
+        for k in 0..b {
+            d_msgs[k] = hash_framed_slice::<0>(&k_msgs[k], ctx, msg);
+        }
+    }
+
+    // 3. Batched X derivation (`b` 64-byte compressions).
+    let mut x_in = [[0u8; 64]; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        x_in[k][0..32].copy_from_slice(&d_msgs[k]);
+        x_in[k][32..64].copy_from_slice(&hdrs[k].r);
+    }
+    let x_ctrs = [T_H_MSG_X; VERIFY_BATCH_CAP];
+    let mut xs_raw = [[0u8; 32]; VERIFY_BATCH_CAP];
+    pub_th.compress_many_at(&x_in[..b], &x_ctrs[..b], &mut xs_raw[..b]);
+
+    // 4. Batched FORS (`b * 11` lanes per level).
+    let mut idx = [[0u16; FORS_K]; VERIFY_BATCH_CAP];
+    let mut js = [0u64; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        let (sel, j) = parse_selector(&xs_raw[k], shape, hdrs[k].e_hi);
+        idx[k] = sel;
+        js[k] = j;
+    }
+    let mut off = shape.header_len();
+    let total_fors = b * FORS_K;
+    let mut leaves_in = [[0u8; N]; FORS_K * VERIFY_BATCH_CAP];
+    let mut leaf_ctrs = [0u64; FORS_K * VERIFY_BATCH_CAP];
+    for k in 0..b {
+        for i in 0..FORS_K {
+            let slot = k * FORS_K + i;
+            leaves_in[slot] = read_node(&sigs[k][off + i * N..off + (i + 1) * N]);
+            leaf_ctrs[slot] = t_fors_leaf(js[k], i as u8, idx[k][i]);
+        }
+    }
+    off += FORS_K * N;
+
+    let mut y = [[0u8; N]; FORS_K * VERIFY_BATCH_CAP];
+    pub_th.compress_many_at_trunc16(&leaves_in[..total_fors], &leaf_ctrs[..total_fors], &mut y[..total_fors]);
+
+    let mut pairs = [[0u8; 32]; FORS_K * VERIFY_BATCH_CAP];
+    let mut node_ctrs = [0u64; FORS_K * VERIFY_BATCH_CAP];
+    let mut next_y = [[0u8; N]; FORS_K * VERIFY_BATCH_CAP];
+    let mut fors_node_bases = [0u64; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        fors_node_bases[k] = t_fors(3, js[k], 0, 0);
+    }
+    for h in 1..=FORS_A {
+        let heap_level = 1u16 << (FORS_A - h);
+        for k in 0..b {
+            let base = fors_node_bases[k];
+            for i in 0..FORS_K {
+                let slot = k * FORS_K + i;
+                let sib = &sigs[k][off + i * N..off + (i + 1) * N];
+                if (idx[k][i] & 1) == 0 {
+                    pairs[slot][0..N].copy_from_slice(&y[slot]);
+                    pairs[slot][N..32].copy_from_slice(sib);
+                } else {
+                    pairs[slot][0..N].copy_from_slice(sib);
+                    pairs[slot][N..32].copy_from_slice(&y[slot]);
+                }
+                idx[k][i] >>= 1;
+                node_ctrs[slot] = base | ((i as u64) << 12) | u64::from(heap_level | idx[k][i]);
+            }
+        }
+        off += FORS_K * N;
+        pub_th.compress_many_at_trunc16(&pairs[..total_fors], &node_ctrs[..total_fors], &mut next_y[..total_fors]);
+        y[..total_fors].copy_from_slice(&next_y[..total_fors]);
+    }
+
+    // 5. Fold11 (`2*b` 64-byte g0/g1 batched in SIMD; 48-byte g2/top per-slot).
+    let mut g01_in = [[0u8; 64]; 2 * VERIFY_BATCH_CAP];
+    let mut g01_ctr = [0u64; 2 * VERIFY_BATCH_CAP];
+    let mut g01_out = [[0u8; N]; 2 * VERIFY_BATCH_CAP];
+    for k in 0..b {
+        let base = k * FORS_K;
+        for j_idx in 0..4 {
+            g01_in[2 * k][j_idx * 16..(j_idx + 1) * 16].copy_from_slice(&y[base + j_idx]);
+            g01_in[2 * k + 1][j_idx * 16..(j_idx + 1) * 16].copy_from_slice(&y[base + 4 + j_idx]);
+        }
+        g01_ctr[2 * k] = t_fors_fold(js[k], 0);
+        g01_ctr[2 * k + 1] = t_fors_fold(js[k], 1);
+    }
+    pub_th.compress_many_at_trunc16(&g01_in[..2 * b], &g01_ctr[..2 * b], &mut g01_out[..2 * b]);
+
+    let mut cur = [[0u8; N]; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        let base = k * FORS_K;
+        let mut g2_in = [0u8; 48];
+        g2_in[0..16].copy_from_slice(&y[base + 8]);
+        g2_in[16..32].copy_from_slice(&y[base + 9]);
+        g2_in[32..48].copy_from_slice(&y[base + 10]);
+        let g2 = compress_at_16(&pub_th, &g2_in, t_fors_fold(js[k], 2));
+        let mut top_in = [0u8; 48];
+        top_in[0..16].copy_from_slice(&g01_out[2 * k]);
+        top_in[16..32].copy_from_slice(&g01_out[2 * k + 1]);
+        top_in[32..48].copy_from_slice(&g2);
+        cur[k] = compress_at_16(&pub_th, &top_in, t_fors_fold(js[k], 3));
+    }
+
+    // 6. Batched hypertree (`d` layers: 4-wave WOTS-MT + QuadFold64 + `b`-wide HT path).
+    let mut sc = BatchWotsScratch::new();
+    let mut rem = js;
+    let mut ht_pairs = [[0u8; 32]; VERIFY_BATCH_CAP];
+    let mut ht_ctrs = [0u64; VERIFY_BATCH_CAP];
+    let mut next_cur = [[0u8; N]; VERIFY_BATCH_CAP];
+
+    for l in 0..shape.layers() {
+        let hl = shape.height(l);
+        let leaf_mask = (1u64 << hl) - 1;
+        let mut leaf = [0u64; VERIFY_BATCH_CAP];
+        let mut tree = [0u64; VERIFY_BATCH_CAP];
+        let mut pos = [0u64; VERIFY_BATCH_CAP];
+        let mut b4 = [[0u8; 6]; VERIFY_BATCH_CAP];
+        let mut b3 = [[0u8; 9]; VERIFY_BATCH_CAP];
+        let mut b2 = [[0u8; 12]; VERIFY_BATCH_CAP];
+        let mut b1 = [[0u8; 14]; VERIFY_BATCH_CAP];
+
+        for k in 0..b {
+            leaf[k] = rem[k] & leaf_mask;
+            tree[k] = rem[k] >> hl;
+            pos[k] = (tree[k] << hl) | leaf[k];
+            rem[k] = tree[k];
+
+            let wots_sig = &sigs[k][off..off + WOTS_LAYER_LEN];
+            for c in 0..WOTS_LEN {
+                sc.ends[k][c] = read_node(&wots_sig[c * N..(c + 1) * N]);
+            }
+            let (k4, k3, k2, k1) = wots_mt_buckets(&cur[k]);
+            b4[k] = k4;
+            b3[k] = k3;
+            b2[k] = k2;
+            b1[k] = k1;
+        }
+        off += WOTS_LAYER_LEN;
+
+        // Lay out active chains grouped by remaining steps across all `b` signatures:
+        // [0..6b) = b4 (4 steps), [6b..15b) = b3 (3 steps), [15b..27b) = b2 (2 steps), [27b..41b) = b1 (1 step).
+        // Each wave simply shrinks the active prefix and increments counters by +1 in place.
+        let n4 = 6 * b;
+        let n3 = 15 * b;
+        let n2 = 27 * b;
+        let n1 = 41 * b;
+        for k in 0..b {
+            let ch_base = t_wots_chain(l as u8, pos[k], 0, 0);
+            for i in 0..6 {
+                let c = b4[k][i];
+                let slot = k * 6 + i;
+                sc.w_a[slot] = sc.ends[k][c as usize];
+                sc.w_ctr[slot] = ch_base | ((c as u64) << 2);
+            }
+            for i in 0..9 {
+                let c = b3[k][i];
+                let slot = n4 + k * 9 + i;
+                sc.w_a[slot] = sc.ends[k][c as usize];
+                sc.w_ctr[slot] = ch_base | ((c as u64) << 2) | 1;
+            }
+            for i in 0..12 {
+                let c = b2[k][i];
+                let slot = n3 + k * 12 + i;
+                sc.w_a[slot] = sc.ends[k][c as usize];
+                sc.w_ctr[slot] = ch_base | ((c as u64) << 2) | 2;
+            }
+            for i in 0..14 {
+                let c = b1[k][i];
+                let slot = n2 + k * 14 + i;
+                sc.w_a[slot] = sc.ends[k][c as usize];
+                sc.w_ctr[slot] = ch_base | ((c as u64) << 2) | 3;
+            }
+        }
+
+        // Wave 1 (41*b): finishes b1.
+        pub_th.compress_many_at_trunc16(&sc.w_a[..n1], &sc.w_ctr[..n1], &mut sc.w_b[..n1]);
+        for k in 0..b {
+            for i in 0..14 {
+                sc.ends[k][b1[k][i] as usize] = sc.w_b[n2 + k * 14 + i];
+            }
+        }
+
+        // Wave 2 (27*b): finishes b2.
+        for c in &mut sc.w_ctr[..n2] {
+            *c += 1;
+        }
+        pub_th.compress_many_at_trunc16(&sc.w_b[..n2], &sc.w_ctr[..n2], &mut sc.w_a[..n2]);
+        for k in 0..b {
+            for i in 0..12 {
+                sc.ends[k][b2[k][i] as usize] = sc.w_a[n3 + k * 12 + i];
+            }
+        }
+
+        // Wave 3 (15*b): finishes b3.
+        for c in &mut sc.w_ctr[..n3] {
+            *c += 1;
+        }
+        pub_th.compress_many_at_trunc16(&sc.w_a[..n3], &sc.w_ctr[..n3], &mut sc.w_b[..n3]);
+        for k in 0..b {
+            for i in 0..9 {
+                sc.ends[k][b3[k][i] as usize] = sc.w_b[n4 + k * 9 + i];
+            }
+        }
+
+        // Wave 4 (6*b): finishes b4.
+        for c in &mut sc.w_ctr[..n4] {
+            *c += 1;
+        }
+        pub_th.compress_many_at_trunc16(&sc.w_b[..n4], &sc.w_ctr[..n4], &mut sc.w_a[..n4]);
+        for k in 0..b {
+            for i in 0..6 {
+                sc.ends[k][b4[k][i] as usize] = sc.w_a[k * 6 + i];
+            }
+        }
+
+        // Batched QuadFold64 (`16*b -> 4*b -> b`, zero scalar calls).
+        let (blk0, rem0) = sc.ends[..b].as_flattened().as_flattened().as_chunks::<64>();
+        debug_assert!(rem0.is_empty() && blk0.len() == 16 * b);
+        for k in 0..b {
+            let base = t_wots_fold(l as u8, pos[k], 0);
+            for i in 0..16 {
+                sc.qf_ctr[k * 16 + i] = base | (i as u64);
+            }
+        }
+        pub_th.compress_many_at_trunc16(blk0, &sc.qf_ctr[..16 * b], &mut sc.mid16[..16 * b]);
+
+        let (blk1, rem1) = sc.mid16[..16 * b].as_flattened().as_chunks::<64>();
+        debug_assert!(rem1.is_empty() && blk1.len() == 4 * b);
+        for k in 0..b {
+            let base = t_wots_fold(l as u8, pos[k], 0);
+            for i in 0..4 {
+                sc.qf_ctr[k * 4 + i] = base | (16 + i as u64);
+            }
+        }
+        pub_th.compress_many_at_trunc16(blk1, &sc.qf_ctr[..4 * b], &mut sc.mid4[..4 * b]);
+
+        let (blk2, rem2) = sc.mid4[..4 * b].as_flattened().as_chunks::<64>();
+        debug_assert!(rem2.is_empty() && blk2.len() == b);
+        for k in 0..b {
+            sc.qf_ctr[k] = t_wots_fold(l as u8, pos[k], 20);
+        }
+        pub_th.compress_many_at_trunc16(blk2, &sc.qf_ctr[..b], &mut cur[..b]);
+
+        // Batched HT Merkle path (`hl` waves of `b`-wide SIMD).
+        let mut u = leaf;
+        for h in 1..=hl {
+            let sib_off = off + usize::from(h - 1) * N;
+            for k in 0..b {
+                let sib = &sigs[k][sib_off..sib_off + N];
+                if (u[k] & 1) == 0 {
+                    ht_pairs[k][0..N].copy_from_slice(&cur[k]);
+                    ht_pairs[k][N..32].copy_from_slice(sib);
+                } else {
+                    ht_pairs[k][0..N].copy_from_slice(sib);
+                    ht_pairs[k][N..32].copy_from_slice(&cur[k]);
+                }
+                u[k] >>= 1;
+                ht_ctrs[k] = t_ht_node(l as u8, tree[k], hl, h, u[k]);
+            }
+            pub_th.compress_many_at_trunc16(&ht_pairs[..b], &ht_ctrs[..b], &mut next_cur[..b]);
+            cur[..b].copy_from_slice(&next_cur[..b]);
+        }
+        off += usize::from(hl) * N;
+    }
+    debug_assert!(sigs.iter().all(|s| s.len() == off));
+
+    // 7. Batched plain H_VK commitment (`b` 64-byte counter-0 plain compressions) + ct_eq.
+    let mut vk_blocks = [[0u8; 64]; VERIFY_BATCH_CAP];
+    for k in 0..b {
+        vk_blocks[k] = build_vk_block(&hdrs[k].p, &cur[k], shape4);
+    }
+    let zero_ctrs = [0u64; VERIFY_BATCH_CAP];
+    let mut vk_hashes = [[0u8; 32]; VERIFY_BATCH_CAP];
+    Compressor::new(Mode::Plain).on_this_core().compress_many_at(&vk_blocks[..b], &zero_ctrs[..b], &mut vk_hashes[..b]);
+
+    let mut all_ok = true;
+    for k in 0..b {
+        let mut cand = [0u8; VERIFYING_KEY_LEN];
+        cand.copy_from_slice(&vk_hashes[k][..VERIFYING_KEY_LEN]);
+        all_ok &= ct_eq(&cand, &vks[k]);
+    }
+    all_ok
+}
+
+#[cfg(all(test, any(target_arch = "x86_64", target_arch = "aarch64")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn verify_parsed_same_key_batch_matches_single_and_rejects_tampers() {
+        ensure_init();
+        // Compact 1-layer H=8 shape (`sig_len = 68 + 11*13*16 + 1024 + 8*16 = 3508 B`).
+        let shape = Shape::new(&[8], false).unwrap();
+        let sig_len = shape.sig_len();
+        let p = [0x5Au8; KEY_LEN];
+        let ctx = b"BLINCS-unit";
+
+        // Build `VERIFY_BATCH_CAP` distinct synthetic signatures sharing `(p, shape)` with exact valid VKs.
+        let mut sig_bufs = [[0u8; 3508]; VERIFY_BATCH_CAP];
+        let mut hdrs = [ParsedHeader { shape, e_hi: 0, p, r: [0u8; SALT_LEN] }; VERIFY_BATCH_CAP];
+        for (k, (buf, hdr)) in sig_bufs.iter_mut().zip(hdrs.iter_mut()).enumerate() {
+            assert_eq!(buf.len(), sig_len);
+            buf[0..4].copy_from_slice(&shape.to_bytes());
+            buf[4..36].copy_from_slice(&p);
+            for (j, byte) in buf[36..].iter_mut().enumerate() {
+                *byte = ((k as u8).wrapping_mul(37) ^ (j as u8).wrapping_mul(13)).wrapping_add(1);
+            }
+            *hdr = parse_and_validate_header(buf).unwrap();
+        }
+
+        for msg in [b"short-32-byte-digest-0123456789!".as_slice(), &[0xC3u8; 256]] {
+            let vks: [[u8; VERIFYING_KEY_LEN]; VERIFY_BATCH_CAP] = core::array::from_fn(|k| [k as u8; VERIFYING_KEY_LEN]);
+            let sig_refs: [&[u8]; VERIFY_BATCH_CAP] = core::array::from_fn(|k| sig_bufs[k].as_slice());
+            for b in 2..=VERIFY_BATCH_CAP {
+                let single_all_ok = (0..b).all(|k| verify_parsed(&vks[k], &hdrs[k], ctx, msg, sig_refs[k]));
+                let batch_ok = verify_parsed_same_key_batch(&vks[..b], &hdrs[..b], &sig_refs[..b], ctx, msg);
+                assert_eq!(batch_ok, single_all_ok);
+                assert!(!batch_ok, "random synthetic sig must fail verification");
+            }
+        }
+    }
+}
